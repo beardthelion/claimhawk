@@ -10,31 +10,42 @@ def _tokenize(text: str) -> list[str]:
 
 
 class ChunkedRagBaseline:
-    """512-token (~2,048-char) Top-K cosine RAG baseline to contrast against 4M-token Savant."""
+    """512-token (~2,048-char) Top-K TF-IDF cosine baseline to contrast against full-context Savant.
+
+    Plain term-frequency cosine lets words like "the" and "plan" dominate every chunk, which
+    makes the baseline weaker than any real retriever, so terms are weighted by inverse
+    document frequency across chunks.
+    """
 
     def __init__(self, payload: str, chunk_chars: int = 2048) -> None:
-        self.chunks: list[tuple[int, str, Counter[str], float]] = []
-        lines = payload.splitlines()
+        texts: list[str] = []
         buf: list[str] = []
         size = 0
-        for line in lines:
+        for line in payload.splitlines():
             buf.append(line)
             size += len(line) + 1
             if size >= chunk_chars:
-                chunk_txt = "\n".join(buf)
-                vec = Counter(_tokenize(chunk_txt))
-                norm = math.sqrt(sum(v * v for v in vec.values()))
-                self.chunks.append((len(self.chunks), chunk_txt, vec, norm))
+                texts.append("\n".join(buf))
                 buf = []
                 size = 0
         if buf:
-            chunk_txt = "\n".join(buf)
-            vec = Counter(_tokenize(chunk_txt))
-            norm = math.sqrt(sum(v * v for v in vec.values()))
-            self.chunks.append((len(self.chunks), chunk_txt, vec, norm))
+            texts.append("\n".join(buf))
 
-    def search(self, query: str, k: int = 4) -> list[str]:
-        q_vec = Counter(_tokenize(query))
+        counts = [Counter(_tokenize(t)) for t in texts]
+        df: Counter[str] = Counter()
+        for c in counts:
+            df.update(c.keys())
+        n = len(texts)
+        self.idf = {tok: math.log((n + 1) / (d + 1)) + 1.0 for tok, d in df.items()}
+        self.chunks: list[tuple[int, str, dict[str, float], float]] = []
+        for idx, (txt, c) in enumerate(zip(texts, counts)):
+            vec = {tok: tf * self.idf[tok] for tok, tf in c.items()}
+            norm = math.sqrt(sum(v * v for v in vec.values()))
+            self.chunks.append((idx, txt, vec, norm))
+
+    def search_chunks(self, query: str, k: int = 4) -> list[tuple[int, float, str]]:
+        """Top-k (index, cosine, full chunk text), best first. Chunks with no overlap are dropped."""
+        q_vec = {t: tf * self.idf[t] for t, tf in Counter(_tokenize(query)).items() if t in self.idf}
         q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
         if q_norm == 0:
             return []
@@ -43,11 +54,13 @@ class ChunkedRagBaseline:
         for idx, txt, vec, norm in self.chunks:
             if norm == 0:
                 continue
-            dot = sum(q_w * vec.get(tok, 0) for tok, q_w in q_vec.items())
-            scored.append((dot / (q_norm * norm), idx, txt))
+            dot = sum(w * vec.get(tok, 0.0) for tok, w in q_vec.items())
+            if dot > 0:
+                scored.append((dot / (q_norm * norm), idx, txt))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [
-            f"[Chunk #{idx} | cosine={score:.3f}]\n{txt[:450]}..."
-            for score, idx, txt in scored[:k]
-        ]
+        return [(idx, score, txt) for score, idx, txt in scored[:k]]
+
+    def search(self, query: str, k: int = 4) -> list[str]:
+        """Top-k chunks formatted for display, in full so the reader sees what was retrieved."""
+        return [f"[Chunk #{idx} | cosine={score:.3f}]\n{txt}" for idx, score, txt in self.search_chunks(query, k)]
