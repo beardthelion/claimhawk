@@ -16,6 +16,7 @@ class PlantedError:
     anchors: tuple[tuple[str, int], ...]
     question: str
     needles: tuple[str, ...]
+    markers: tuple[str, ...] = ()
 
 
 SPD = "SPD_2026_Family_Gold.pdf"
@@ -31,6 +32,7 @@ PLANTED: tuple[PlantedError, ...] = (
         anchors=((EOB, 2), (SPD, 48), (AVS, 1)),
         question="Why was pediatric audiometry CPT 92551 and tympanometry 92567 denied CO-50 after a speech delay referral?",
         needles=("EOB-2026-0412", "SECTION 6.4: PEDIATRIC", "expressive speech delay"),
+        markers=("92551", "92567"),
     ),
     PlantedError(
         key="duplicate_facility_fee",
@@ -39,6 +41,7 @@ PLANTED: tuple[PlantedError, ...] = (
         anchors=((BILL, 1), (SPD, 73)),
         question="Was revenue code 0450 emergency facility fee billed twice for an urgent care to emergency department transfer?",
         needles=("BILL-2026-0891", "SECTION 9.2: SINGLE-EPISODE"),
+        markers=("0450",),
     ),
     PlantedError(
         key="oop_max_overcollection",
@@ -47,6 +50,7 @@ PLANTED: tuple[PlantedError, ...] = (
         anchors=((EOB, 5), (EOB, 4), (SPD, 12)),
         question="Did the insurer keep charging 20% coinsurance after the family out-of-pocket maximum was reached?",
         needles=("EOB-2026-0915", "EOB-2026-0719", "SECTION 2: DEDUCTIBLES"),
+        markers=("coinsurance",),
     ),
     PlantedError(
         key="balance_billing",
@@ -55,6 +59,7 @@ PLANTED: tuple[PlantedError, ...] = (
         anchors=((EOB, 3), (SPD, 91)),
         question="Did an out-of-network anesthesia assistant balance bill the member at an in-network surgery center?",
         needles=("EOB-2026-0622", "SECTION 11.8: NO SURPRISES"),
+        markers=("anesthesia",),
     ),
 )
 TOTAL = sum(e.amount for e in PLANTED)
@@ -95,9 +100,12 @@ def score_answer(answer: str, payload: str) -> dict:
     errors = {}
     for e in PLANTED:
         amount = _amount_re(e.amount)
+        # A finding counts when its exact dollar amount sits near the claim id or a code that only
+        # this error involves. Answers often name the CPT code and cite the page without the claim id.
+        names = "|".join(re.escape(n) for n in (e.claim_id, *e.markers))
         found = any(
             amount.search(answer[max(0, m.start() - 500) : m.end() + 500])
-            for m in re.finditer(re.escape(e.claim_id), answer)
+            for m in re.finditer(names, answer, re.IGNORECASE)
         )
         right = [f"{n}:p{p}" for n, p in e.anchors if (n, p) in cites]
         errors[e.key] = {

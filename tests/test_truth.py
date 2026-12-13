@@ -55,8 +55,19 @@ def test_amount_must_match_exactly_not_as_a_prefix(payload: str) -> None:
     assert s["errors"]["balance_billing"]["found"] is False
 
 
-def test_missing_claim_id_is_not_found(payload: str) -> None:
+def test_bare_amounts_without_any_identifier_are_not_found(payload: str) -> None:
     assert score_answer("$680 and $1,250 and $540 and $370", payload)["found"] == 0
+
+
+def test_finding_without_claim_id_counts_via_its_own_code(payload: str) -> None:
+    answer = "Wrongful CO-50 denial of CPT 92551 / 92567. Recoverable: $680.00 [EOB_Ledger_2026.pdf:p2]"
+    s = score_answer(answer, payload)
+    assert s["errors"]["pediatric_denial"]["found"] is True and s["found"] == 1
+
+
+def test_amount_far_from_the_identifier_does_not_count(payload: str) -> None:
+    answer = "CPT 92551 was denied. " + "filler " * 200 + "The unrelated total is $680."
+    assert score_answer(answer, payload)["errors"]["pediatric_denial"]["found"] is False
 
 
 def test_hallucinated_citations_are_flagged(payload: str) -> None:
