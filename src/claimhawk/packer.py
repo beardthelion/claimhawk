@@ -2,9 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+import os
+import re
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
 from pypdf import PdfReader
+
+LAYER_KEYWORDS: list[tuple[str, frozenset[str]]] = [
+    ("plan_rules", frozenset({"spd", "policy", "rider", "riders", "formulary", "plan", "coverage"})),
+    ("eobs", frozenset({"eob", "eobs", "claim", "claims", "explanation"})),
+    ("itemized_bills", frozenset({"bill", "bills", "invoice", "statement", "ub04", "cms1500", "receipt"})),
+]
+SUFFIXES = {".pdf", ".txt", ".md"}
+
+
+class PackError(RuntimeError):
+    """The archive cannot produce a usable bundle."""
 
 
 @dataclass
@@ -15,6 +30,9 @@ class LayerStats:
     clinical_notes_tokens: int
     total_tokens: int
     prefix_sha256: str
+    documents: int = 0
+    skipped: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -23,43 +41,65 @@ class HawkBundle:
     payload: str
 
     def save(self, path: Path) -> None:
-        path.write_text(
-            json.dumps({"stats": asdict(self.stats), "payload": self.payload}, indent=2),
-            encoding="utf-8",
-        )
+        """Write the bundle readable by the owner only. It holds the household's claims data."""
+        data = json.dumps({"stats": asdict(self.stats), "payload": self.payload}, indent=2)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.chmod(path, 0o600)
 
     @classmethod
     def load(cls, path: Path) -> "HawkBundle":
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return cls(stats=LayerStats(**raw["stats"]), payload=raw["payload"])
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return cls(stats=LayerStats(**raw["stats"]), payload=raw["payload"])
+        except FileNotFoundError:
+            raise PackError(f"bundle not found: {path} (run 'claimhawk demo' or 'claimhawk pack' first)") from None
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise PackError(f"{path} is not a valid .hawk bundle: {exc}") from None
 
 
 def estimate_tokens(text: str) -> int:
+    """Rough count at four characters per token. SubQ reports the real figure after a call."""
     return (len(text) + 3) // 4
 
 
-def extract_pdf_pages(pdf_path: Path) -> str:
+def extract_pdf_pages(pdf_path: Path) -> tuple[str, int]:
+    """Return the anchored XML block and the number of pages with no text layer."""
     reader = PdfReader(str(pdf_path))
-    parts = [f'<document name="{pdf_path.name}" total_pages="{len(reader.pages)}">']
+    if reader.is_encrypted:
+        raise PackError("encrypted PDF")
+    name = quoteattr(pdf_path.name)
+    parts = [f"<document name={name} total_pages=\"{len(reader.pages)}\">"]
+    empty = 0
     for idx, page in enumerate(reader.pages, start=1):
         txt = (page.extract_text() or "").strip()
-        parts.append(f'<page number="{idx}" anchor="[{pdf_path.name}:p{idx}]">\n{txt}\n</page>')
+        if not txt:
+            empty += 1
+        anchor = quoteattr(f"[{pdf_path.name}:p{idx}]")
+        parts.append(f"<page number=\"{idx}\" anchor={anchor}>\n{escape(txt)}\n</page>")
     parts.append("</document>")
-    return "\n".join(parts)
+    return "\n".join(parts), empty
 
 
-def classify_layer(path: Path) -> str:
-    lower = str(path).lower()
-    if any(k in lower for k in ("spd", "policy", "rider", "formulary", "plan", "coverage")):
-        return "plan_rules"
-    if any(k in lower for k in ("eob", "claim", "explanation")):
-        return "eobs"
-    if any(k in lower for k in ("bill", "invoice", "statement", "ub04", "cms1500", "receipt")):
-        return "itemized_bills"
+def classify_layer(path: Path, root: Path | None = None) -> str:
+    """Pick a layer from whole words in the path below the archive root.
+
+    Matching the absolute path let a parent folder such as "claimhawk" or
+    "plans" pull every file into one layer, and substring matching sent
+    "explanation" to plan_rules.
+    """
+    rel = path.relative_to(root) if root is not None and path.is_relative_to(root) else Path(path.name)
+    words = set(re.split(r"[^a-z0-9]+", str(rel).lower()))
+    for layer, keywords in LAYER_KEYWORDS:
+        if words & keywords:
+            return layer
     return "clinical_notes"
 
 
 def build_hawk_bundle(archive_dir: Path, max_tokens: int = 3_600_000) -> HawkBundle:
+    if not archive_dir.is_dir():
+        raise PackError(f"archive directory not found: {archive_dir}")
     layers: dict[str, list[str]] = {
         "plan_rules": ["<layer_plan_rules>"],
         "eobs": ["<layer_eobs>"],
@@ -68,25 +108,42 @@ def build_hawk_bundle(archive_dir: Path, max_tokens: int = 3_600_000) -> HawkBun
     }
     used = {k: estimate_tokens(v[0]) for k, v in layers.items()}
     total_used = sum(used.values())
+    skipped: list[str] = []
+    warnings: list[str] = []
+    documents = 0
 
-    files = sorted(
-        p for p in archive_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".pdf", ".txt", ".md"}
-    )
+    files = sorted(p for p in archive_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUFFIXES)
 
     for path in files:
-        layer = classify_layer(path)
-        if path.suffix.lower() == ".pdf":
-            block = extract_pdf_pages(path)
-        else:
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            block = f'<document name="{path.name}" anchor="[{path.name}:p1]">\n{raw}\n</document>'
+        rel = path.relative_to(archive_dir)
+        layer = classify_layer(path, archive_dir)
+        try:
+            if path.suffix.lower() == ".pdf":
+                block, empty_pages = extract_pdf_pages(path)
+                if empty_pages:
+                    warnings.append(f"{rel}: {empty_pages} page(s) have no text layer (scanned? OCR first)")
+            else:
+                raw = path.read_text(encoding="utf-8", errors="replace")
+                block = (
+                    f"<document name={quoteattr(path.name)} anchor={quoteattr(f'[{path.name}:p1]')}>\n"
+                    f"{escape(raw)}\n</document>"
+                )
+        except Exception as exc:  # pypdf raises many types on damaged files
+            skipped.append(f"{rel}: unreadable ({type(exc).__name__}: {exc})")
+            continue
 
         tok = estimate_tokens(block)
         if total_used + tok > max_tokens:
+            skipped.append(f"{rel}: over the {max_tokens:,} token budget (~{tok:,} tokens)")
             continue
         layers[layer].append(block)
         used[layer] += tok
         total_used += tok
+        documents += 1
+
+    if documents == 0:
+        detail = "; ".join(skipped) if skipped else f"no {', '.join(sorted(SUFFIXES))} files found"
+        raise PackError(f"nothing to pack from {archive_dir}: {detail}")
 
     layers["plan_rules"].append("</layer_plan_rules>")
     layers["eobs"].append("</layer_eobs>")
@@ -112,5 +169,8 @@ def build_hawk_bundle(archive_dir: Path, max_tokens: int = 3_600_000) -> HawkBun
         clinical_notes_tokens=used["clinical_notes"],
         total_tokens=estimate_tokens(payload),
         prefix_sha256=sha,
+        documents=documents,
+        skipped=skipped,
+        warnings=warnings,
     )
     return HawkBundle(stats=stats, payload=payload)
