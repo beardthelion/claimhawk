@@ -2,26 +2,45 @@ from __future__ import annotations
 
 from pathlib import Path
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 
+BODY_FONT = ("Helvetica", 9.5)
+LINE_HEIGHT = 13
+MARGIN = 54
+
+
+def _layout_page(body: str, max_width: float) -> list[str]:
+    """Wrap a page body to the printable width. Long lines wrap; none are cut."""
+    lines: list[str] = []
+    for raw in body.splitlines():
+        lines.extend(simpleSplit(raw, BODY_FONT[0], BODY_FONT[1], max_width) or [""])
+    return lines
+
+
 def _write_pdf(path: Path, pages: list[str]) -> None:
+    """Write one PDF page per entry so anchor pN always matches the page header.
+
+    Raises ValueError if a body does not fit on a single page, since a spill
+    would shift every later page number away from its anchor.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     c = canvas.Canvas(str(path), pagesize=letter)
     width, height = letter
+    max_width = width - 2 * MARGIN
     for page_num, body in enumerate(pages, start=1):
-        y = height - 54
+        lines = _layout_page(body, max_width)
+        y = height - MARGIN
         c.setFont("Helvetica-Bold", 11)
-        c.drawString(54, y, f"{path.name} — Page {page_num} of {len(pages)}")
+        c.drawString(MARGIN, y, f"{path.name} - Page {page_num} of {len(pages)}")
         y -= 24
-        c.setFont("Helvetica", 9.5)
-        for line in body.splitlines():
-            if y < 54:
-                c.showPage()
-                y = height - 54
-                c.setFont("Helvetica", 9.5)
-            c.drawString(54, y, line[:102])
-            y -= 13
+        c.setFont(*BODY_FONT)
+        for line in lines:
+            if y < MARGIN:
+                raise ValueError(f"{path.name} page {page_num} overflows one PDF page")
+            c.drawString(MARGIN, y, line)
+            y -= LINE_HEIGHT
         c.showPage()
     c.save()
 
