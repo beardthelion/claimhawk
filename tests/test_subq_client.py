@@ -56,6 +56,34 @@ def test_http_error_is_raised_with_status() -> None:
         query_savant("B", "Q", transport=_transport(b'{"error":"bad key"}', status=401))
 
 
+def test_429_is_retried_honouring_retry_after(monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("claimhawk.subq_client.time.sleep", lambda s: sleeps.append(s))
+    calls = {"n": 0}
+    body = _sse(_chunk("ok"), USAGE)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(
+                429, content=b'{"error":{"message":"rate limited"}}', headers={"retry-after": "7"}
+            )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    answer, _ = query_savant("B", "Q", transport=httpx.MockTransport(handler))
+    assert answer == "ok"
+    assert calls["n"] == 2
+    assert sleeps == [7.0]
+
+
+def test_429_is_raised_after_the_last_attempt(monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("claimhawk.subq_client.time.sleep", lambda s: sleeps.append(s))
+    with pytest.raises(SubqError, match="429"):
+        query_savant("B", "Q", transport=_transport(b"rate limited", status=429))
+    assert len(sleeps) == 2
+
+
 def test_in_stream_error_object_is_raised() -> None:
     body = _sse(_chunk("partial"), {"error": {"message": "context too long"}})
     with pytest.raises(SubqError, match="context too long"):
