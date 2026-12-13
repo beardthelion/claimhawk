@@ -37,7 +37,7 @@ pytest
 | Planted errors found | 4 of 4 in two scored runs, every required page cited, no citation to a page that does not exist |
 | Retrieval baseline, top 4 chunks | 10 of 10 evidence passages with a question written per error, 8 of 10 with the dashboard question (2 of 4 errors fully evidenced) |
 
-At a larger scale (2026-12-13): a 15-document, ~16,000-page archive packed to 2,819,495 tokens in 28.6 s at 144 MiB, with 21,902 page anchors, every one within its PDF's page count. Auditing it used 4,074,093 prompt tokens, 225.5 s to first token and 9,550 output tokens (about $0.41), found all four planted errors with the correct pages, and the appeal pass then drew a 429 from the 5M input-tokens-per-minute limit.
+At a larger scale (2026-12-13): a 15-document, ~16,000-page archive packed to 2,819,495 tokens in 28.6 s at 144 MiB, with 21,902 page anchors, every one within its PDF's page count. Auditing it used 4,074,093 prompt tokens, 225.5 s to first token and 9,550 output tokens (about $0.41), found all four planted errors with the correct pages, and the appeal pass then drew a 429 from the 5M input-tokens-per-minute limit. `docs/DEMO.md` has the commands.
 
 The retrieval baseline returns chunks and does not write an answer. The demo bundle is about 44 KB, so four chunks already cover a large share of it. The demo shows the pipeline and the scoring. It does not show a long-context advantage.
 
