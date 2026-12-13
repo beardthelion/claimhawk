@@ -39,7 +39,7 @@ def _load(bundle: Path) -> HawkBundle:
 @app.command()
 def pack(
     archive_dir: Path = typer.Argument(..., help="Directory of SPD, EOB, itemized bill, and AVS PDFs"),
-    max_tokens: int = typer.Option(3_600_000, help="Maximum estimated context tokens to pack"),
+    max_tokens: int = typer.Option(3_600_000, help="Maximum context tokens to pack (counted with o200k_base)"),
     out: Path = typer.Option(Path("bundle.hawk"), help="Output .hawk bundle path"),
 ) -> None:
     """Pack multi-year insurance SPDs, EOBs, itemized bills, and clinical notes into a .hawk bundle."""
@@ -51,12 +51,12 @@ def pack(
     bundle.save(out)
     st = bundle.stats
     typer.echo(f"\nSaved bundle to {out} (owner-only, {st.documents} documents)")
-    typer.echo(f"  Layer 1 (Plan Rules & Riders): {st.plan_rules_tokens:>9,} est. tokens")
-    typer.echo(f"  Layer 2 (EOB Claims Ledger):   {st.eob_tokens:>9,} est. tokens")
-    typer.echo(f"  Layer 3 (Itemized Bills):      {st.itemized_bills_tokens:>9,} est. tokens")
-    typer.echo(f"  Layer 4 (Clinical Visit Notes):{st.clinical_notes_tokens:>9,} est. tokens")
+    typer.echo(f"  Layer 1 (Plan Rules & Riders): {st.plan_rules_tokens:>9,} tokens")
+    typer.echo(f"  Layer 2 (EOB Claims Ledger):   {st.eob_tokens:>9,} tokens")
+    typer.echo(f"  Layer 3 (Itemized Bills):      {st.itemized_bills_tokens:>9,} tokens")
+    typer.echo(f"  Layer 4 (Clinical Visit Notes):{st.clinical_notes_tokens:>9,} tokens")
     typer.echo("  ------------------------------------------------")
-    typer.echo(f"  Total Packed:                  {st.total_tokens:>9,} est. tokens (4 chars per token)")
+    typer.echo(f"  Total Packed:                  {st.total_tokens:>9,} tokens (o200k_base)")
     typer.echo(f"  Prefix SHA-256:                {st.prefix_sha256}")
     for line in st.warnings:
         typer.echo(f"warning: {line}", err=True)
