@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from dataclasses import asdict, dataclass
-from typing import Iterator
+from urllib.parse import urlparse
+
 import httpx
 
 SYSTEM_PROMPT = (
@@ -35,16 +37,34 @@ class SubqTelemetry:
         return asdict(self)
 
 
+class SubqError(RuntimeError):
+    """The SubQ call failed or returned nothing usable."""
+
+
+def _check_base_url(base_url: str) -> None:
+    """The bearer token and the whole archive go to this URL, so refuse plain http off localhost."""
+    parsed = urlparse(base_url)
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and local):
+        raise SubqError(f"SUBQ_BASE_URL must be https (got {base_url!r})")
+
+
+def _warn(msg: str) -> None:
+    print(f"warning: {msg}", file=sys.stderr, flush=True)
+
+
 def query_savant(
     bundle_payload: str,
     question: str,
     stream_to_stdout: bool = False,
+    transport: httpx.BaseTransport | None = None,
 ) -> tuple[str, SubqTelemetry]:
     api_key = os.environ.get("SUBQ_API_KEY")
     if not api_key:
-        raise RuntimeError("SUBQ_API_KEY environment variable is not set.")
+        raise SubqError("SUBQ_API_KEY environment variable is not set.")
 
     base_url = os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1").rstrip("/")
+    _check_base_url(base_url)
     model = os.environ.get("SUBQ_MODEL", "subq-savant-1.4")
 
     # Keep the entire multi-year PDF archive strictly at the prefix for 100% cache hits.
@@ -65,8 +85,12 @@ def query_savant(
     first_token = False
     in_thinking = False
     answer_parts: list[str] = []
+    finish_reason: str | None = None
+    saw_usage = False
+    saw_done = False
 
-    with httpx.Client(timeout=600.0) as client:
+    timeout = httpx.Timeout(600.0, connect=30.0)
+    with httpx.Client(timeout=timeout, transport=transport) as client:
         with client.stream(
             "POST",
             f"{base_url}/chat/completions",
@@ -75,29 +99,39 @@ def query_savant(
         ) as resp:
             if resp.status_code >= 400:
                 detail = resp.read().decode("utf-8", errors="replace")
-                raise RuntimeError(f"SubQ API error ({resp.status_code}): {detail}")
+                raise SubqError(f"SubQ API error ({resp.status_code}): {detail[:500]}")
 
             for line in resp.iter_lines():
                 if not line or not line.startswith("data: "):
                     continue
                 data = line[6:].strip()
                 if data == "[DONE]":
+                    saw_done = True
                     break
                 try:
                     parsed = json.loads(data)
                 except json.JSONDecodeError:
                     continue
 
+                if parsed.get("error"):
+                    raise SubqError(f"SubQ stream error: {json.dumps(parsed['error'])[:500]}")
+
                 usage = parsed.get("usage")
                 if usage:
+                    saw_usage = True
                     telemetry.prompt_tokens = usage.get("prompt_tokens", 0) or 0
                     telemetry.completion_tokens = usage.get("completion_tokens", 0) or 0
                     details = usage.get("prompt_tokens_details") or {}
                     telemetry.cached_tokens = details.get("cached_tokens", 0) or 0
 
                 for choice in parsed.get("choices") or []:
+                    finish_reason = choice.get("finish_reason") or finish_reason
                     delta = choice.get("delta") or {}
                     reasoning = delta.get("reasoning_content")
+                    if delta.get("reasoning") and not first_token:
+                        # Savant sends this field as an opaque blob: count it for TTFT, never print it.
+                        telemetry.ttft_ms = int((time.perf_counter() - start) * 1000)
+                        first_token = True
                     if reasoning:
                         if not first_token:
                             telemetry.ttft_ms = int((time.perf_counter() - start) * 1000)
@@ -127,4 +161,13 @@ def query_savant(
 
     telemetry.total_duration_ms = int((time.perf_counter() - start) * 1000)
     telemetry.finalize()
-    return "".join(answer_parts), telemetry
+    answer = "".join(answer_parts)
+    if not answer.strip():
+        raise SubqError(f"SubQ returned no answer text (finish_reason={finish_reason!r})")
+    if finish_reason == "length":
+        _warn("answer was cut off at the output limit")
+    if not saw_usage:
+        _warn("SubQ sent no usage block, so token counts and cost below are zero, not measured")
+    elif not saw_done:
+        _warn("stream ended without [DONE]; the answer may be incomplete")
+    return answer, telemetry
