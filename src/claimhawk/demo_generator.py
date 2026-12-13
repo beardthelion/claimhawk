@@ -98,30 +98,30 @@ def generate_synthetic_archive(target_dir: Path) -> Path:
 
     # 2. Explanation of Benefits (EOBs) across 2026
     eob_pages = [
-        "EXPLANATION OF BENEFITS — CLAIM ID: EOB-2026-0104 | Date of Service: 2026-02-14\n"
+        "EXPLANATION OF BENEFITS - CLAIM ID: EOB-2026-0104 | Date of Service: 2026-02-14\n"
         "Patient: Child A (Age 4) | Provider: Valley Pediatric Clinic (In-Network)\n"
         "Billed: $1,850.00 | Allowed: $1,420.00 | Applied to Deductible/OOP: $1,420.00 | Cumulative Family OOP: $1,420.00",
 
-        "EXPLANATION OF BENEFITS — CLAIM ID: EOB-2026-0412 | Date of Service: 2026-03-22\n"
+        "EXPLANATION OF BENEFITS - CLAIM ID: EOB-2026-0412 | Date of Service: 2026-03-22\n"
         "Patient: Child A (Age 4) | Provider: Children's Audiology Associates (In-Network)\n"
-        "Line 1: CPT 92551 (Pure Tone Audiometry) — Billed: $340.00 | Allowed: $340.00 | Plan Paid: $0.00\n"
-        "Line 2: CPT 92567 (Tympanometry) — Billed: $340.00 | Allowed: $340.00 | Plan Paid: $0.00\n"
+        "Line 1: CPT 92551 (Pure Tone Audiometry) - Billed: $340.00 | Allowed: $340.00 | Plan Paid: $0.00\n"
+        "Line 2: CPT 92567 (Tympanometry) - Billed: $340.00 | Allowed: $340.00 | Plan Paid: $0.00\n"
         "Denial Code: CO-50 (These are non-covered services because this is not deemed a medical necessity).\n"
         "Member Responsibility Billed: $680.00",
 
-        "EXPLANATION OF BENEFITS — CLAIM ID: EOB-2026-0622 | Date of Service: 2026-05-11\n"
+        "EXPLANATION OF BENEFITS - CLAIM ID: EOB-2026-0622 | Date of Service: 2026-05-11\n"
         "Patient: Adult A | Facility: Regional Outpatient Surgery Center (In-Network)\n"
-        "Line 1: Facility & Primary Surgeon (In-Network) — Allowed: $3,800.00 | Member OOP Applied: $3,800.00\n"
-        "Line 2: Ancillary Anesthesia Assistant (Out-of-Network) — Billed: $890.00 | Allowed: $520.00 | "
+        "Line 1: Facility & Primary Surgeon (In-Network) - Allowed: $3,800.00 | Member OOP Applied: $3,800.00\n"
+        "Line 2: Ancillary Anesthesia Assistant (Out-of-Network) - Billed: $890.00 | Allowed: $520.00 | "
         "Plan Paid: $520.00 | Balance Billed to Member: $370.00 (Remark: PR-45 Exceeds fee schedule)\n"
         "Cumulative Family OOP: $5,220.00",
 
-        "EXPLANATION OF BENEFITS — CLAIM ID: EOB-2026-0719 | Date of Service: 2026-07-19\n"
+        "EXPLANATION OF BENEFITS - CLAIM ID: EOB-2026-0719 | Date of Service: 2026-07-19\n"
         "Patient: Child B (Age 2) | Provider: Metro Children's Hospital (In-Network)\n"
         "Billed: $2,100.00 | Allowed: $1,280.00 | Member OOP Applied: $1,280.00\n"
         "Cumulative Family OOP Reached: $6,500.00 (100% of $6,500.00 Family Out-of-Pocket Maximum Satisfied)",
 
-        "EXPLANATION OF BENEFITS — CLAIM ID: EOB-2026-0915 | Date of Service: 2026-09-08\n"
+        "EXPLANATION OF BENEFITS - CLAIM ID: EOB-2026-0915 | Date of Service: 2026-09-08\n"
         "Patient: Adult B | Provider: Oakridge Specialty Clinic (In-Network)\n"
         "Billed: $3,100.00 | Allowed: $2,700.00 | Plan Paid (80%): $2,160.00 | Member Coinsurance Charged (20%): $540.00\n"
         "Note: System continued charging 20% coinsurance despite $6,500.00 Family OOP Maximum met on 2026-07-19.",
@@ -130,7 +130,7 @@ def generate_synthetic_archive(target_dir: Path) -> Path:
 
     # 3. Itemized Provider Bill with Duplicate Emergency Facility Fee
     bill_pages = [
-        "ITEMIZED HOSPITAL STATEMENT — BILL-2026-0891 | Date of Service: 2026-08-03\n"
+        "ITEMIZED HOSPITAL STATEMENT - BILL-2026-0891 | Date of Service: 2026-08-03\n"
         "Facility System: Metro Health Network (Urgent Care North -> Main Emergency Dept Transfer)\n"
         "Line 01 | Rev Code 0450 | Emergency Room Level 4 Facility Fee (Urgent Care Intake) | $1,250.00\n"
         "Line 02 | Rev Code 0450 | Emergency Room Level 4 Facility Fee (Main ED Transfer)    | $1,250.00\n"
@@ -141,7 +141,7 @@ def generate_synthetic_archive(target_dir: Path) -> Path:
 
     # 4. Clinical After-Visit Summary (AVS) proving referral & medical necessity
     avs_pages = [
-        "AFTER-VISIT SUMMARY (AVS) — Date: 2026-03-18\n"
+        "AFTER-VISIT SUMMARY (AVS) - Date: 2026-03-18\n"
         "Patient: Child A (Age 4) | Clinician: Dr. Elena Vance, MD (In-Network Pediatrics)\n"
         "Assessment: Mild expressive speech delay noted during 4-year wellness exam.\n"
         "Order Placed: Referral to Children's Audiology Associates for CPT 92551 (Pure Tone Audiometry) "

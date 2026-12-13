@@ -231,7 +231,7 @@ DASHBOARD_HTML = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>ClaimHawk — SubQ Savant 1.4 Medical & EOB Forensic Auditor</title>
+  <title>ClaimHawk - SubQ Savant 1.4 Medical & EOB Forensic Auditor</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; }
     h1 { color: #34d399; margin-bottom: 4px; }
@@ -251,7 +251,7 @@ DASHBOARD_HTML = """<!doctype html>
 </head>
 <body>
   <h1>CLAIMHAWK // SubQ Savant 1.4</h1>
-  <div class="sub">Zero-RAG Multi-Year Medical & Insurance EOB Forensic Auditor — SPDs + EOBs + Itemized Bills + Clinical Notes</div>
+  <div class="sub">Zero-RAG Multi-Year Medical & Insurance EOB Forensic Auditor - SPDs + EOBs + Itemized Bills + Clinical Notes</div>
   <div class="grid" id="stats"></div>
   <div class="row">
     <input id="q" value="Find every wrongful denial, duplicate facility charge, balance bill, and OOP max error across our entire 2026 archive, cite exact PDF pages, and total the recoverable dollars." />
