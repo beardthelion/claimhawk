@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+
+import httpx
 import typer
 import uvicorn
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from claimhawk.demo_generator import generate_synthetic_archive
-from claimhawk.packer import HawkBundle, build_hawk_bundle
+from claimhawk.packer import HawkBundle, PackError, build_hawk_bundle
+from claimhawk.prompts import AUDIT_PROMPT, DASHBOARD_QUESTION, appeal_prompt
 from claimhawk.rag_baseline import ChunkedRagBaseline
-from claimhawk.subq_client import SubqTelemetry, query_savant
+from claimhawk.subq_client import SubqError, SubqTelemetry, query_savant
+from claimhawk.truth import PLANTED, TOTAL, rag_recall, score_answer
 
 app = typer.Typer(
     name="claimhawk",
@@ -19,24 +24,44 @@ app = typer.Typer(
 )
 
 
+def _fail(exc: Exception) -> "typer.Exit":
+    typer.echo(f"error: {exc}", err=True)
+    return typer.Exit(1)
+
+
+def _load(bundle: Path) -> HawkBundle:
+    try:
+        return HawkBundle.load(bundle)
+    except PackError as exc:
+        raise _fail(exc) from None
+
+
 @app.command()
 def pack(
     archive_dir: Path = typer.Argument(..., help="Directory of SPD, EOB, itemized bill, and AVS PDFs"),
-    max_tokens: int = typer.Option(3_600_000, help="Maximum context tokens to pack"),
+    max_tokens: int = typer.Option(3_600_000, help="Maximum estimated context tokens to pack"),
     out: Path = typer.Option(Path("bundle.hawk"), help="Output .hawk bundle path"),
 ) -> None:
     """Pack multi-year insurance SPDs, EOBs, itemized bills, and clinical notes into a .hawk bundle."""
     typer.echo(f"Packing multi-year medical & insurance PDFs from {archive_dir}...")
-    bundle = build_hawk_bundle(archive_dir, max_tokens=max_tokens)
+    try:
+        bundle = build_hawk_bundle(archive_dir, max_tokens=max_tokens)
+    except PackError as exc:
+        raise _fail(exc) from None
     bundle.save(out)
-    typer.echo(f"\nSaved bundle to {out}")
-    typer.echo(f"  Layer 1 (Plan Rules & Riders): {bundle.stats.plan_rules_tokens:>9,} tokens")
-    typer.echo(f"  Layer 2 (EOB Claims Ledger):   {bundle.stats.eob_tokens:>9,} tokens")
-    typer.echo(f"  Layer 3 (Itemized Bills):      {bundle.stats.itemized_bills_tokens:>9,} tokens")
-    typer.echo(f"  Layer 4 (Clinical Visit Notes):{bundle.stats.clinical_notes_tokens:>9,} tokens")
+    st = bundle.stats
+    typer.echo(f"\nSaved bundle to {out} (owner-only, {st.documents} documents)")
+    typer.echo(f"  Layer 1 (Plan Rules & Riders): {st.plan_rules_tokens:>9,} est. tokens")
+    typer.echo(f"  Layer 2 (EOB Claims Ledger):   {st.eob_tokens:>9,} est. tokens")
+    typer.echo(f"  Layer 3 (Itemized Bills):      {st.itemized_bills_tokens:>9,} est. tokens")
+    typer.echo(f"  Layer 4 (Clinical Visit Notes):{st.clinical_notes_tokens:>9,} est. tokens")
     typer.echo("  ------------------------------------------------")
-    typer.echo(f"  Total Packed:                  {bundle.stats.total_tokens:>9,} tokens")
-    typer.echo(f"  Prefix SHA-256:                {bundle.stats.prefix_sha256}")
+    typer.echo(f"  Total Packed:                  {st.total_tokens:>9,} est. tokens (4 chars per token)")
+    typer.echo(f"  Prefix SHA-256:                {st.prefix_sha256}")
+    for line in st.warnings:
+        typer.echo(f"warning: {line}", err=True)
+    for line in st.skipped:
+        typer.echo(f"skipped: {line}", err=True)
 
 
 @app.command()
@@ -44,7 +69,7 @@ def demo(
     out_dir: Path = typer.Option(Path("demo_archive"), help="Folder for generated synthetic PDFs"),
     bundle_out: Path = typer.Option(Path("bundle.hawk"), help="Output .hawk bundle path"),
 ) -> None:
-    """Generate the zero-PHI synthetic multi-year medical/EOB archive ($2,840 planted errors) and pack it."""
+    """Generate the zero-PHI synthetic household archive (four planted errors, $2,840) and pack it."""
     generate_synthetic_archive(out_dir)
     typer.echo(f"Generated 4 multi-page PDFs in {out_dir}/")
     pack(archive_dir=out_dir, max_tokens=3_600_000, out=bundle_out)
@@ -55,10 +80,13 @@ def ask(
     question: str = typer.Argument(..., help="Forensic question across all EOBs, bills, notes, and SPD pages"),
     bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to .hawk bundle"),
 ) -> None:
-    """Query the cached multi-year medical/insurance archive via SubQ Savant 1.4."""
-    loaded = HawkBundle.load(bundle)
-    typer.echo(f"Streaming {loaded.stats.total_tokens:,} estimated tokens to SubQ Savant 1.4...\n")
-    _, telem = query_savant(loaded.payload, question, stream_to_stdout=True)
+    """Query the multi-year medical/insurance archive via SubQ Savant 1.4."""
+    loaded = _load(bundle)
+    typer.echo(f"Streaming ~{loaded.stats.total_tokens:,} estimated tokens to SubQ Savant 1.4...\n")
+    try:
+        _, telem = query_savant(loaded.payload, question, stream_to_stdout=True)
+    except SubqError as exc:
+        raise _fail(exc) from None
     _print_telemetry(telem)
 
 
@@ -66,47 +94,72 @@ def ask(
 def audit(
     bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to .hawk bundle"),
 ) -> None:
-    """Run an automated 2-pass Wrongful Denial + Duplicate Billing & OOP audit and draft appeal letters."""
-    loaded = HawkBundle.load(bundle)
-    sweeps = [
-        (
-            "1/2 Full-Archive Wrongful Denial, Duplicate Billing & OOP Maximum Audit",
-            "Audit every EOB and itemized bill in <layer_eobs> and <layer_itemized_bills> against all plan rules "
-            "in <layer_plan_rules> and clinical notes in <layer_clinical_notes>. Identify every wrongful denial, "
-            "duplicate facility fee, balance-billing violation, and out-of-pocket maximum miscalculation. "
-            "For each finding, cite exact `[filename.pdf:pN]` anchors and compute the exact recoverable dollar total.",
-        ),
-        (
-            "2/2 Formal ERISA / Plan Appeal Letter Generator",
-            "Draft formal, ready-to-send insurance appeal and billing dispute letters for every recoverable error "
-            "identified above, citing exact claim IDs, dates of service, CPT/Revenue codes, and SPD page numbers.",
-        ),
-    ]
-    for title, prompt in sweeps:
-        typer.echo(f"\n==================== {title} ====================\n")
-        _, telem = query_savant(loaded.payload, prompt, stream_to_stdout=True)
+    """Run a 2-pass audit (findings, then appeal letters built from those findings)."""
+    loaded = _load(bundle)
+    typer.echo("\n==================== 1/2 Full-Archive Wrongful Denial, Duplicate Billing & OOP Maximum Audit ====================\n")
+    try:
+        findings, telem = query_savant(loaded.payload, AUDIT_PROMPT, stream_to_stdout=True)
         _print_telemetry(telem)
+        typer.echo("\n==================== 2/2 Formal ERISA / Plan Appeal Letter Generator ====================\n")
+        _, telem = query_savant(loaded.payload, appeal_prompt(findings), stream_to_stdout=True)
+    except SubqError as exc:
+        raise _fail(exc) from None
+    _print_telemetry(telem)
 
 
 @app.command()
-def ui(
-    bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to .hawk bundle"),
-    port: int = typer.Option(9999, help="Local port for web dashboard"),
+def bench(
+    bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to the demo .hawk bundle"),
+    live: bool = typer.Option(False, help="Also run one Savant audit call (costs money) and score it"),
+    k: int = typer.Option(4, help="Chunks the RAG baseline retrieves"),
+    out: Path | None = typer.Option(None, help="Write the full result as JSON"),
 ) -> None:
-    """Launch the split-screen ClaimHawk Web Dashboard (Chunked RAG vs. SubQ Savant 1.4)."""
-    if not bundle.exists():
-        demo_dir = Path("demo_archive")
-        generate_synthetic_archive(demo_dir)
-        loaded = build_hawk_bundle(demo_dir)
-        loaded.save(bundle)
-    else:
-        loaded = HawkBundle.load(bundle)
+    """Score the RAG baseline (and optionally Savant) against the four planted errors in the demo archive."""
+    loaded = _load(bundle)
+    if "SPD_2026_Family_Gold.pdf" not in loaded.payload:
+        raise _fail(RuntimeError("bench needs the bundle made by 'claimhawk demo'")) from None
+    result: dict = {"rag": rag_recall(ChunkedRagBaseline(loaded.payload), DASHBOARD_QUESTION, k=k)}
+    r = result["rag"]
+    typer.echo(
+        f"RAG top-{k}: evidence retrieved {r['targeted_evidence']} with a question per error "
+        f"({r['targeted_complete']}/{len(PLANTED)} errors fully evidenced), "
+        f"{r['generic_evidence']} with the dashboard question ({r['generic_complete']}/{len(PLANTED)})."
+    )
+    if live:
+        try:
+            answer, telem = query_savant(loaded.payload, AUDIT_PROMPT)
+        except SubqError as exc:
+            raise _fail(exc) from None
+        score = score_answer(answer, loaded.payload)
+        result["savant"] = {"answer": answer, "score": score, "telemetry": telem.to_dict()}
+        typer.echo(f"Savant: found {score['found']}/{score['planted']} planted errors, total ${TOTAL:,} stated: {score['total_stated']}")
+        for key, v in score["errors"].items():
+            typer.echo(f"  {key}: found={v['found']} citations {v['citations_right']}/{v['citations_required']} missing={v['missing']}")
+        typer.echo(f"  citations to pages that do not exist: {score['bad_citations'] or 'none'}")
+        _print_telemetry(telem)
+    if out:
+        out.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
+
+class CompareReq(BaseModel):
+    # Module level on purpose: with postponed annotations FastAPI cannot resolve a locally
+    # defined body model, and /api/compare answers 422 to every request.
+    question: str
+
+
+def make_web_app(loaded: HawkBundle, port: int) -> FastAPI:
     rag = ChunkedRagBaseline(loaded.payload, chunk_chars=2048)
     web = FastAPI(title="ClaimHawk")
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
-    class CompareReq(BaseModel):
-        question: str
+    @web.middleware("http")
+    async def local_only(request: Request, call_next):
+        # Every /api/compare call sends the whole archive to a paid API, so a web page the
+        # user happens to visit must not be able to drive it (DNS rebinding or cross-site POST).
+        origin = request.headers.get("origin")
+        if request.headers.get("host") not in hosts or (origin and origin.removeprefix("http://") not in hosts):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return await call_next(request)
 
     @web.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -114,13 +167,14 @@ def ui(
 
     @web.get("/api/stats")
     def stats() -> dict:
+        s = loaded.stats
         return {
-            "plan_rules_tokens": loaded.stats.plan_rules_tokens,
-            "eob_tokens": loaded.stats.eob_tokens,
-            "itemized_bills_tokens": loaded.stats.itemized_bills_tokens,
-            "clinical_notes_tokens": loaded.stats.clinical_notes_tokens,
-            "total_tokens": loaded.stats.total_tokens,
-            "prefix_sha256": loaded.stats.prefix_sha256,
+            "plan_rules_tokens": s.plan_rules_tokens,
+            "eob_tokens": s.eob_tokens,
+            "itemized_bills_tokens": s.itemized_bills_tokens,
+            "clinical_notes_tokens": s.clinical_notes_tokens,
+            "total_tokens": s.total_tokens,
+            "prefix_sha256": s.prefix_sha256,
         }
 
     @web.post("/api/compare")
@@ -132,15 +186,36 @@ def ui(
                 "savant_answer": "SUBQ_API_KEY not set. Export SUBQ_API_KEY to stream live SubQ Savant 1.4 audits.",
                 "telemetry": SubqTelemetry().to_dict(),
             }
-        ans, telem = query_savant(loaded.payload, req.question, stream_to_stdout=False)
-        return {
-            "rag_chunks": rag_hits,
-            "savant_answer": ans,
-            "telemetry": telem.to_dict(),
-        }
+        try:
+            ans, telem = query_savant(loaded.payload, req.question, stream_to_stdout=False)
+        except (SubqError, httpx.HTTPError) as exc:
+            return {
+                "rag_chunks": rag_hits,
+                "savant_answer": f"Savant call failed: {exc}",
+                "telemetry": SubqTelemetry().to_dict(),
+            }
+        return {"rag_chunks": rag_hits, "savant_answer": ans, "telemetry": telem.to_dict()}
+
+    return web
+
+
+@app.command()
+def ui(
+    bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to .hawk bundle"),
+    port: int = typer.Option(9999, help="Local port for web dashboard"),
+) -> None:
+    """Launch the split-screen ClaimHawk Web Dashboard (Chunked RAG vs. SubQ Savant 1.4)."""
+    if not bundle.exists():
+        demo_dir = Path("demo_archive")
+        typer.echo(f"{bundle} not found, generating the synthetic demo in {demo_dir}/")
+        generate_synthetic_archive(demo_dir)
+        loaded = build_hawk_bundle(demo_dir)
+        loaded.save(bundle)
+    else:
+        loaded = _load(bundle)
 
     typer.echo(f"ClaimHawk Web Dashboard running at http://127.0.0.1:{port}")
-    uvicorn.run(web, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(make_web_app(loaded, port), host="127.0.0.1", port=port, log_level="warning")
 
 
 def _print_telemetry(t: SubqTelemetry) -> None:
