@@ -1,4 +1,5 @@
 import json
+import shutil
 import stat
 from pathlib import Path
 
@@ -125,3 +126,54 @@ def test_compare_without_key_and_on_failure(client: TestClient, monkeypatch) -> 
     monkeypatch.setattr(cli, "query_savant", boom)
     r = client.post("/api/compare", json={"question": "balance billed anesthesia"}, headers=LOCAL)
     assert r.status_code == 200 and "Savant call failed" in r.json()["savant_answer"]
+
+
+def test_upload_packs_documents_into_the_served_bundle(client: TestClient) -> None:
+    files = [
+        ("files", ("spd_2027.txt", b"Plan year 2027: deductible $1,200.\n", "text/plain")),
+        ("files", ("eob_2027_q1.txt", b"EOB: billed $840, plan paid $0.\n", "text/plain")),
+    ]
+    r = client.post("/api/upload", files=files, headers=LOCAL)
+    assert r.status_code == 200, r.text
+    assert r.json()["documents"] == 2
+    # The dashboard now serves what was uploaded, not the bundle it started with.
+    assert client.get("/api/stats", headers=LOCAL).json()["documents"] == 2
+
+
+def test_upload_rejects_other_types_and_keeps_the_bundle(client: TestClient) -> None:
+    before = client.get("/api/stats", headers=LOCAL).json()["total_tokens"]
+    r = client.post("/api/upload", files=[("files", ("evil.exe", b"MZ", "application/octet-stream"))], headers=LOCAL)
+    assert r.status_code == 400 and "evil.exe: only .md, .pdf, .txt files are packed" in r.json()["error"]
+    assert client.get("/api/stats", headers=LOCAL).json()["total_tokens"] == before
+
+
+def test_upload_keeps_only_the_last_path_component(client: TestClient) -> None:
+    probe = "claimhawk-escape-probe.txt"
+    r = client.post("/api/upload", files=[("files", (f"../../{probe}", b"hello", "text/plain"))], headers=LOCAL)
+    assert r.status_code == 200, r.text
+    assert not Path("/tmp", probe).exists()
+    assert not Path(probe).exists()
+
+
+def test_upload_saves_the_bundle_when_the_app_has_a_path(demo_dir: Path, tmp_path: Path) -> None:
+    own = tmp_path / "own.hawk"
+    shutil.copy(demo_dir / "b.hawk", own)
+    c = TestClient(cli.make_web_app(HawkBundle.load(own), PORT, own), base_url=f"http://127.0.0.1:{PORT}")
+    r = c.post("/api/upload", files=[("files", ("note.txt", b"Visit note: follow-up in two weeks.", "text/plain"))], headers=LOCAL)
+    assert r.status_code == 200, r.text
+    assert HawkBundle.load(own).stats.documents == 1
+
+
+def test_second_upload_adds_to_the_first(demo_dir: Path, tmp_path: Path) -> None:
+    own = tmp_path / "again.hawk"
+    shutil.copy(demo_dir / "b.hawk", own)
+    c = TestClient(cli.make_web_app(HawkBundle.load(own), PORT, own), base_url=f"http://127.0.0.1:{PORT}")
+    first = c.post("/api/upload", files=[("files", ("spd.txt", b"deductible $1,200", "text/plain"))], headers=LOCAL)
+    assert first.json()["documents"] == 1
+    # Same name on purpose: the second copy must not overwrite the first.
+    second = c.post("/api/upload", files=[("files", ("spd.txt", b"oop max $4,000", "text/plain"))], headers=LOCAL)
+    assert second.status_code == 200, second.text
+    assert second.json()["documents"] == 2
+    assert "deductible $1,200" in HawkBundle.load(own).payload
+
+

@@ -34,6 +34,8 @@ pytest
 
 `bundle.hawk` holds your documents as plain text and is written readable by you only. `ask`, `audit`, `bench --live` and the dashboard send the whole bundle to the SubQ API. The demo data is synthetic.
 
+The dashboard also takes documents directly: drop PDFs, TXT or MD files on it and press `Pack archive`. They are packed on your machine into the bundle being served, so no CLI is needed to add them, and a later upload keeps the earlier ones. The source files are kept next to the bundle as `<bundle>.archive`; delete that directory to start over.
+
 ## Measured on the demo (2026-12-13)
 
 | | |

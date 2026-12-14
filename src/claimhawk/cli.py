@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import httpx
 import typer
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from claimhawk.dashboard import DASHBOARD_HTML
 from claimhawk.demo_generator import generate_synthetic_archive
-from claimhawk.packer import HawkBundle, PackError, build_hawk_bundle
+from claimhawk.packer import SUFFIXES, HawkBundle, PackError, build_hawk_bundle
 from claimhawk.prompts import AUDIT_PROMPT, DASHBOARD_QUESTION, appeal_prompt
 from claimhawk.rag_baseline import ChunkedRagBaseline
 from claimhawk.subq_client import SubqError, SubqTelemetry, query_savant
@@ -148,8 +150,56 @@ class CompareReq(BaseModel):
     question: str
 
 
-def make_web_app(loaded: HawkBundle, port: int) -> FastAPI:
-    rag = ChunkedRagBaseline(loaded.payload, chunk_chars=2048)
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+
+
+class _Served:
+    """The bundle the dashboard serves, swapped in place after an upload."""
+
+    def __init__(self, bundle: HawkBundle, path: Path | None) -> None:
+        self.bundle = bundle
+        self.path = path
+        # Source documents from earlier uploads, so a second upload adds to them instead of
+        # replacing them. A bundle packed by the CLI has none, and the first upload starts it.
+        self.archive = path.with_name(f"{path.name}.archive") if path is not None else None
+        self.rag = ChunkedRagBaseline(bundle.payload, chunk_chars=2048)
+
+
+def _save_uploads(files: list[UploadFile], archive: Path) -> str | None:
+    """Write the uploads into archive/ under sanitized names. Returns an error, or None."""
+    total = 0
+    seen = {p.name for p in archive.iterdir() if p.is_file()}
+    for item in files:
+        # The browser sends whatever the client put in the filename, so keep only the last
+        # component: "../../.ssh/authorized_keys" must not choose where we write.
+        name = Path(item.filename or "").name
+        if not name:
+            return "one of the files has no name"
+        if Path(name).suffix.lower() not in SUFFIXES:
+            return f"{name}: only {', '.join(sorted(SUFFIXES))} files are packed"
+        stem, suffix = Path(name).stem, Path(name).suffix
+        n = 1
+        while name in seen:  # two "eob.pdf" from different folders must not overwrite
+            n += 1
+            name = f"{stem}-{n}{suffix}"
+        seen.add(name)
+
+        size = 0
+        target = archive / name
+        with target.open("wb") as fh:
+            while chunk := item.file.read(1 << 20):
+                size += len(chunk)
+                total += len(chunk)
+                if size > MAX_FILE_BYTES or total > MAX_UPLOAD_BYTES:
+                    return f"{name}: uploads are capped at {MAX_UPLOAD_BYTES // (1024 * 1024)} MB total"
+                fh.write(chunk)
+        target.chmod(0o600)  # claims data, even mid-pack
+    return None
+
+
+def make_web_app(loaded: HawkBundle, port: int, bundle_path: Path | None = None) -> FastAPI:
+    served = _Served(loaded, bundle_path)
     web = FastAPI(title="ClaimHawk")
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
@@ -168,19 +218,61 @@ def make_web_app(loaded: HawkBundle, port: int) -> FastAPI:
 
     @web.get("/api/stats")
     def stats() -> dict:
-        s = loaded.stats
+        s = served.bundle.stats
         return {
             "plan_rules_tokens": s.plan_rules_tokens,
             "eob_tokens": s.eob_tokens,
             "itemized_bills_tokens": s.itemized_bills_tokens,
             "clinical_notes_tokens": s.clinical_notes_tokens,
             "total_tokens": s.total_tokens,
+            "documents": s.documents,
             "prefix_sha256": s.prefix_sha256,
         }
 
+    @web.post("/api/upload")
+    def upload(files: list[UploadFile] = File(...)) -> JSONResponse:
+        """Pack uploaded documents into the served bundle, so the CLI is not needed to add them."""
+        staging = Path(tempfile.mkdtemp(prefix="claimhawk-upload-"))
+        try:
+            # Pack the union of earlier uploads and this one, then keep the sources only if the
+            # pack succeeds. A failed upload must not leave half an archive behind.
+            if served.archive is not None and served.archive.is_dir():
+                for source in served.archive.iterdir():
+                    if source.is_file():
+                        shutil.copy2(source, staging / source.name)
+            error = _save_uploads(files, staging)
+            if error:
+                return JSONResponse({"error": error}, status_code=400)
+            try:
+                packed = build_hawk_bundle(staging)
+            except PackError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            if served.path is not None:
+                packed.save(served.path)
+            if served.archive is not None:
+                old = served.archive.with_name(f"{served.archive.name}.old")
+                shutil.rmtree(old, ignore_errors=True)
+                if served.archive.exists():
+                    served.archive.rename(old)
+                shutil.copytree(staging, served.archive)
+                shutil.rmtree(old, ignore_errors=True)
+            served.bundle = packed
+            served.rag = ChunkedRagBaseline(packed.payload, chunk_chars=2048)
+            s = packed.stats
+            return JSONResponse(
+                {
+                    "documents": s.documents,
+                    "total_tokens": s.total_tokens,
+                    "skipped": s.skipped,
+                    "warnings": s.warnings,
+                }
+            )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
     @web.post("/api/compare")
     def compare(req: CompareReq) -> dict:
-        rag_hits = rag.search(req.question, k=4)
+        rag_hits = served.rag.search(req.question, k=4)
         if not os.environ.get("SUBQ_API_KEY"):
             return {
                 "rag_chunks": rag_hits,
@@ -188,7 +280,7 @@ def make_web_app(loaded: HawkBundle, port: int) -> FastAPI:
                 "telemetry": SubqTelemetry().to_dict(),
             }
         try:
-            ans, telem = query_savant(loaded.payload, req.question, stream_to_stdout=False)
+            ans, telem = query_savant(served.bundle.payload, req.question, stream_to_stdout=False)
         except (SubqError, httpx.HTTPError) as exc:
             return {
                 "rag_chunks": rag_hits,
@@ -216,7 +308,7 @@ def ui(
         loaded = _load(bundle)
 
     typer.echo(f"ClaimHawk Web Dashboard running at http://127.0.0.1:{port}")
-    uvicorn.run(make_web_app(loaded, port), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(make_web_app(loaded, port, bundle), host="127.0.0.1", port=port, log_level="warning")
 
 
 def _print_telemetry(t: SubqTelemetry) -> None:

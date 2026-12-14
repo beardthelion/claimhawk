@@ -63,7 +63,22 @@ DASHBOARD_HTML = r"""<!doctype html>
   .cell .v { font-family: var(--serif); font-size: 30px; line-height: 1.15; margin-top: 2px; }
   .cell .v small { font-family: var(--mono); font-size: 11px; color: var(--ink-3); letter-spacing: 0.04em; }
   .total { display: flex; justify-content: space-between; font-size: 11px; letter-spacing: 0.1em;
-           text-transform: uppercase; color: var(--ink-2); padding: 6px 0 22px; }
+           text-transform: uppercase; color: var(--ink-2); padding: 6px 0 18px; }
+
+  .intake { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: stretch; margin-bottom: 6px; }
+  .intake-head { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px;
+                 font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
+  .drop { grid-column: 1 / 2; border: 1px dashed var(--rule); padding: 12px 14px; cursor: pointer;
+          display: flex; flex-direction: column; gap: 3px; min-width: 0;
+          transition: border-color 120ms ease, background 120ms ease; }
+  .drop:hover, .drop.over { border-color: var(--ox); background: rgba(138, 43, 33, 0.04); }
+  .drop input { display: none; }
+  .drop .line { font-family: var(--serif); font-size: 16px; color: var(--ink-2); }
+  .drop .files { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); word-break: break-word;
+                 max-height: 60px; overflow-y: auto; }
+  .intake button { align-self: stretch; }
+  .note { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: 0.04em; color: var(--ink-3); margin-bottom: 14px; }
+  .note .ok { color: var(--sage); }
 
   .ask { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: stretch; margin-bottom: 22px; }
   .ask label { grid-column: 1 / -1; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
@@ -134,6 +149,17 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section class="ledger" id="stats" aria-label="Bundle contents"></section>
   <div class="total"><span id="total">Loading bundle…</span><span id="bundleName">bundle.hawk</span></div>
 
+  <section class="intake">
+    <div class="intake-head"><span>Add documents</span><span>PDF, TXT or MD · packed on this machine</span></div>
+    <label class="drop" id="drop" for="files">
+      <input id="files" type="file" multiple accept=".pdf,.txt,.md" onchange="pickFiles()" />
+      <span class="line">Drop plan documents, EOBs, bills or visit notes here, or click to choose.</span>
+      <span class="files" id="fileList"></span>
+    </label>
+    <button id="packBtn" onclick="uploadArchive()" disabled>Pack archive</button>
+    <div class="note" id="uploadNote">Packed on this machine, nothing sent. Adding files later keeps the ones already uploaded.</div>
+  </section>
+
   <section class="ask">
     <label for="q">Question to the whole archive</label>
     <input id="q" type="text" value="Find every wrongful denial, duplicate facility charge, balance bill, and OOP max error across our entire 2026 archive, cite exact PDF pages, and total the recoverable dollars." />
@@ -175,7 +201,7 @@ DASHBOARD_HTML = r"""<!doctype html>
         cell('Itemized bills', s.itemized_bills_tokens) +
         cell('Clinical notes', s.clinical_notes_tokens);
       const total = (s.plan_rules_tokens || 0) + (s.eob_tokens || 0) + (s.itemized_bills_tokens || 0) + (s.clinical_notes_tokens || 0);
-      $('total').textContent = `Packed ${fmt(total)} tokens · four layers`;
+      $('total').textContent = `Packed ${fmt(total)} tokens · ${fmt(s.documents || 0)} documents`;
     } catch (e) {
       $('total').innerHTML = `<span class="err">Could not read the bundle stats: ${e}</span>`;
     }
@@ -216,6 +242,53 @@ DASHBOARD_HTML = r"""<!doctype html>
       $('status').innerHTML = `<span class="err">Audit failed.</span>`;
     } finally {
       clearInterval(tick);
+      btn.disabled = false;
+    }
+  }
+
+  let chosen = [];
+
+  function renderFiles() {
+    $('fileList').textContent = chosen
+      .map((f) => `${f.name} · ${f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB'}`)
+      .join('   ');
+    $('packBtn').disabled = chosen.length === 0;
+  }
+
+  function pickFiles() {
+    chosen = [...$('files').files];
+    renderFiles();
+  }
+
+  const drop = $('drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    chosen = [...e.dataTransfer.files];
+    renderFiles();
+  });
+
+  async function uploadArchive() {
+    if (!chosen.length) return;
+    const btn = $('packBtn');
+    btn.disabled = true;
+    const body = new FormData();
+    chosen.forEach((f) => body.append('files', f));
+    $('uploadNote').textContent = `Packing ${chosen.length} file(s) into the archive…`;
+    try {
+      const resp = await fetch('/api/upload', { method: 'POST', body });
+      const res = await resp.json();
+      if (!resp.ok) throw new Error(res.error || res.detail || `HTTP ${resp.status}`);
+      const skipped = (res.skipped || []).length;
+      $('uploadNote').innerHTML = `<span class="ok">Packed ${fmt(res.documents)} documents · ${fmt(res.total_tokens)} tokens${skipped ? ` · ${skipped} skipped` : ''}.</span>`;
+      $('files').value = '';
+      chosen = [];
+      renderFiles();
+      await loadStats();
+    } catch (e) {
+      $('uploadNote').innerHTML = `<span class="err">Upload failed: ${e.message}</span>`;
       btn.disabled = false;
     }
   }
