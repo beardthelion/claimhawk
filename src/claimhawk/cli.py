@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
+from claimhawk.dashboard import DASHBOARD_HTML
 from claimhawk.demo_generator import generate_synthetic_archive
 from claimhawk.packer import HawkBundle, PackError, build_hawk_bundle
 from claimhawk.prompts import AUDIT_PROMPT, DASHBOARD_QUESTION, appeal_prompt
@@ -226,74 +227,3 @@ def _print_telemetry(t: SubqTelemetry) -> None:
         f"| Est. Cost: ${t.estimated_cost_usd:.4f}\033[0m"
     )
 
-
-DASHBOARD_HTML = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>ClaimHawk - SubQ Savant 1.4 Medical & EOB Forensic Auditor</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; }
-    h1 { color: #34d399; margin-bottom: 4px; }
-    .sub { color: #94a3b8; margin-bottom: 20px; font-size: 14px; }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
-    .card { background: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 14px; }
-    .num { font-size: 20px; font-weight: 700; color: #6ee7b7; margin-top: 4px; }
-    .row { display: flex; gap: 10px; margin-bottom: 20px; }
-    input { flex: 1; background: #111827; border: 1px solid #374151; color: #f8fafc; padding: 12px; border-radius: 8px; font-size: 14px; }
-    button { background: #059669; color: white; border: none; padding: 12px 20px; border-radius: 8px; cursor: pointer; font-weight: 600; }
-    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    pre { white-space: pre-wrap; background: #070b14; padding: 14px; border-radius: 8px; border: 1px solid #1f2937; max-height: 460px; overflow-y: auto; font-size: 12.5px; line-height: 1.5; }
-    .badge { display: inline-block; padding: 3px 9px; border-radius: 5px; font-size: 11px; font-weight: 600; margin-bottom: 8px; }
-    .rag { background: #7f1d1d; color: #fecaca; }
-    .sav { background: #064e3b; color: #a7f3d0; }
-  </style>
-</head>
-<body>
-  <h1>CLAIMHAWK // SubQ Savant 1.4</h1>
-  <div class="sub">Zero-RAG Multi-Year Medical & Insurance EOB Forensic Auditor - SPDs + EOBs + Itemized Bills + Clinical Notes</div>
-  <div class="grid" id="stats"></div>
-  <div class="row">
-    <input id="q" value="Find every wrongful denial, duplicate facility charge, balance bill, and OOP max error across our entire 2026 archive, cite exact PDF pages, and total the recoverable dollars." />
-    <button onclick="runCompare()">Audit Full Archive</button>
-  </div>
-  <div class="split">
-    <div class="card">
-      <span class="badge rag">BASELINE: 512-Token Chunked Top-K RAG</span>
-      <pre id="ragOut">Click "Audit Full Archive" to compare...</pre>
-    </div>
-    <div class="card">
-      <span class="badge sav">CLAIMHAWK: SubQ Savant 1.4 (Full PDF Archive + Prefix Cache)</span>
-      <div id="telem" class="sub"></div>
-      <pre id="savOut">Ready.</pre>
-    </div>
-  </div>
-  <script>
-    async function loadStats() {
-      const s = await (await fetch('/api/stats')).json();
-      document.getElementById('stats').innerHTML = `
-        <div class="card"><div>Layer 1: SPD & Riders</div><div class="num">${s.plan_rules_tokens.toLocaleString()} tok</div></div>
-        <div class="card"><div>Layer 2: EOB Ledger</div><div class="num">${s.eob_tokens.toLocaleString()} tok</div></div>
-        <div class="card"><div>Layer 3: Itemized Bills</div><div class="num">${s.itemized_bills_tokens.toLocaleString()} tok</div></div>
-        <div class="card"><div>Layer 4: Clinical Notes</div><div class="num">${s.clinical_notes_tokens.toLocaleString()} tok</div></div>
-      `;
-    }
-    async function runCompare() {
-      document.getElementById('ragOut').textContent = 'Retrieving top-K chunks...';
-      document.getElementById('savOut').textContent = 'Streaming forensic audit from SubQ Savant 1.4...';
-      const res = await (await fetch('/api/compare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: document.getElementById('q').value })
-      })).json();
-      document.getElementById('ragOut').textContent = res.rag_chunks.join('\n\n---\n\n');
-      document.getElementById('savOut').textContent = res.savant_answer;
-      const t = res.telemetry;
-      document.getElementById('telem').textContent =
-        `Prompt: ${t.prompt_tokens} tok | Cached: ${t.cached_tokens} tok | TTFT: ${(t.ttft_ms/1000).toFixed(1)}s | Est. Cost: $${t.estimated_cost_usd.toFixed(4)}`;
-    }
-    loadStats();
-  </script>
-</body>
-</html>
-"""

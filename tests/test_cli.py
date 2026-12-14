@@ -99,7 +99,7 @@ def client(demo_dir: Path) -> TestClient:
 
 def test_dashboard_serves_stats_on_loopback_host(client: TestClient) -> None:
     assert client.get("/api/stats", headers=LOCAL).json()["total_tokens"] > 0
-    assert "CLAIMHAWK" in client.get("/", headers=LOCAL).text
+    assert "ClaimHawk" in client.get("/", headers=LOCAL).text
 
 
 def test_dashboard_rejects_rebound_host_and_foreign_origin(client: TestClient, monkeypatch) -> None:
