@@ -211,7 +211,7 @@ DASHBOARD_HTML = r"""<!doctype html>
         cell('EOB ledger', s.eob_tokens) +
         cell('Itemized bills', s.itemized_bills_tokens) +
         cell('Clinical notes', s.clinical_notes_tokens);
-      const total = (s.plan_rules_tokens || 0) + (s.eob_tokens || 0) + (s.itemized_bills_tokens || 0) + (s.clinical_notes_tokens || 0);
+      const total = s.total_tokens || 0;
       $('total').textContent = `Packed ${fmt(total)} tokens · ${docs(s.documents || 0)}`;
     } catch (e) {
       $('total').innerHTML = `<span class="err">Could not read the bundle stats: ${e}</span>`;
