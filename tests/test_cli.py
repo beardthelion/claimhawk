@@ -177,3 +177,24 @@ def test_second_upload_adds_to_the_first(demo_dir: Path, tmp_path: Path) -> None
     assert "deductible $1,200" in HawkBundle.load(own).payload
 
 
+def test_remove_repacks_the_rest_and_reset_clears_the_archive(demo_dir: Path, tmp_path: Path) -> None:
+    own = tmp_path / "manage.hawk"
+    shutil.copy(demo_dir / "b.hawk", own)
+    c = TestClient(cli.make_web_app(HawkBundle.load(own), PORT, own), base_url=f"http://127.0.0.1:{PORT}")
+    files = [("files", ("a.txt", b"deductible $1,200", "text/plain")), ("files", ("b.txt", b"oop max $4,000", "text/plain"))]
+    assert c.post("/api/upload", files=files, headers=LOCAL).json()["documents"] == 2
+    assert c.get("/api/documents", headers=LOCAL).json()["documents"] == ["a.txt", "b.txt"]
+
+    gone = c.post("/api/remove", json={"name": "../a.txt"}, headers=LOCAL)  # sanitized to a.txt
+    assert gone.status_code == 200, gone.text and gone.json()
+    assert gone.json()["documents"] == 1
+    assert "deductible $1,200" not in HawkBundle.load(own).payload
+
+    last = c.post("/api/remove", json={"name": "b.txt"}, headers=LOCAL)
+    assert last.status_code == 400 and "Start over" in last.json()["error"]
+
+    assert c.post("/api/reset", headers=LOCAL).json()["documents"] == []
+    assert c.get("/api/documents", headers=LOCAL).json()["documents"] == []
+
+
+

@@ -150,6 +150,10 @@ class CompareReq(BaseModel):
     question: str
 
 
+class RemoveReq(BaseModel):
+    name: str
+
+
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 
@@ -198,6 +202,36 @@ def _save_uploads(files: list[UploadFile], archive: Path) -> str | None:
     return None
 
 
+def _pack_and_serve(served: "_Served", staging: Path) -> dict:
+    """Pack staging/ into the served bundle. Raises PackError, changes nothing on failure."""
+    packed = build_hawk_bundle(staging)
+    if served.path is not None:
+        packed.save(served.path)
+    if served.archive is not None:
+        # Keep the packed sources for the next upload, and only once the pack succeeded.
+        old = served.archive.with_name(f"{served.archive.name}.old")
+        shutil.rmtree(old, ignore_errors=True)
+        if served.archive.exists():
+            served.archive.rename(old)
+        shutil.copytree(staging, served.archive)
+        shutil.rmtree(old, ignore_errors=True)
+    served.bundle = packed
+    served.rag = ChunkedRagBaseline(packed.payload, chunk_chars=2048)
+    s = packed.stats
+    return {
+        "documents": s.documents,
+        "total_tokens": s.total_tokens,
+        "skipped": s.skipped,
+        "warnings": s.warnings,
+    }
+
+
+def _archive_names(served: "_Served") -> list[str]:
+    if served.archive is None or not served.archive.is_dir():
+        return []
+    return sorted(p.name for p in served.archive.iterdir() if p.is_file())
+
+
 def make_web_app(loaded: HawkBundle, port: int, bundle_path: Path | None = None) -> FastAPI:
     served = _Served(loaded, bundle_path)
     web = FastAPI(title="ClaimHawk")
@@ -234,8 +268,8 @@ def make_web_app(loaded: HawkBundle, port: int, bundle_path: Path | None = None)
         """Pack uploaded documents into the served bundle, so the CLI is not needed to add them."""
         staging = Path(tempfile.mkdtemp(prefix="claimhawk-upload-"))
         try:
-            # Pack the union of earlier uploads and this one, then keep the sources only if the
-            # pack succeeds. A failed upload must not leave half an archive behind.
+            # Pack the union of earlier uploads and this one. A failed upload leaves both
+            # the bundle and the kept sources as they were.
             if served.archive is not None and served.archive.is_dir():
                 for source in served.archive.iterdir():
                     if source.is_file():
@@ -244,31 +278,47 @@ def make_web_app(loaded: HawkBundle, port: int, bundle_path: Path | None = None)
             if error:
                 return JSONResponse({"error": error}, status_code=400)
             try:
-                packed = build_hawk_bundle(staging)
+                result = _pack_and_serve(served, staging)
             except PackError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
-            if served.path is not None:
-                packed.save(served.path)
-            if served.archive is not None:
-                old = served.archive.with_name(f"{served.archive.name}.old")
-                shutil.rmtree(old, ignore_errors=True)
-                if served.archive.exists():
-                    served.archive.rename(old)
-                shutil.copytree(staging, served.archive)
-                shutil.rmtree(old, ignore_errors=True)
-            served.bundle = packed
-            served.rag = ChunkedRagBaseline(packed.payload, chunk_chars=2048)
-            s = packed.stats
-            return JSONResponse(
-                {
-                    "documents": s.documents,
-                    "total_tokens": s.total_tokens,
-                    "skipped": s.skipped,
-                    "warnings": s.warnings,
-                }
-            )
+            return JSONResponse({**result, "archive": _archive_names(served)})
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+    @web.get("/api/documents")
+    def documents() -> dict:
+        return {"documents": _archive_names(served), "managed": served.archive is not None}
+
+    @web.post("/api/remove")
+    def remove(req: RemoveReq) -> JSONResponse:
+        """Drop one uploaded document and repack from the rest."""
+        name = Path(req.name).name
+        archive = served.archive
+        if archive is None or not archive.is_dir():
+            return JSONResponse({"error": "this bundle has no uploaded documents"}, status_code=400)
+        if name not in _archive_names(served):
+            return JSONResponse({"error": f"{req.name} is not in the archive"}, status_code=404)
+        remaining = [n for n in _archive_names(served) if n != name]
+        if not remaining:
+            return JSONResponse({"error": "that is the last document. Use Start over instead."}, status_code=400)
+        staging = Path(tempfile.mkdtemp(prefix="claimhawk-upload-"))
+        try:
+            for other in remaining:
+                shutil.copy2(archive / other, staging / other)
+            try:
+                result = _pack_and_serve(served, staging)
+            except PackError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            return JSONResponse({**result, "archive": _archive_names(served)})
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    @web.post("/api/reset")
+    def reset() -> dict:
+        """Forget the uploaded sources, so the next upload starts a fresh archive."""
+        if served.archive is not None:
+            shutil.rmtree(served.archive, ignore_errors=True)
+        return {"documents": [], "managed": served.archive is not None}
 
     @web.post("/api/compare")
     def compare(req: CompareReq) -> dict:

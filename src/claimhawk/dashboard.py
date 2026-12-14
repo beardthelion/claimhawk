@@ -76,9 +76,18 @@ DASHBOARD_HTML = r"""<!doctype html>
   .drop .line { font-family: var(--serif); font-size: 16px; color: var(--ink-2); }
   .drop .files { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); word-break: break-word;
                  max-height: 60px; overflow-y: auto; }
-  .intake button { align-self: stretch; }
+  .intake #packBtn { align-self: stretch; }
   .note { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: 0.04em; color: var(--ink-3); margin-bottom: 14px; }
   .note .ok { color: var(--sage); }
+  .docs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .docs:empty { display: none; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule);
+          padding: 3px 4px 3px 8px; font-size: 10.5px; color: var(--ink-2); }
+  .chip button { all: unset; cursor: pointer; color: var(--ink-3); padding: 0 4px; font-size: 12px; line-height: 1; }
+  .chip button:hover { color: var(--ox); }
+  .docs .reset { all: unset; cursor: pointer; font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase;
+                 color: var(--ink-3); padding: 4px 6px; }
+  .docs .reset:hover { color: var(--ox); }
 
   .ask { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: stretch; margin-bottom: 22px; }
   .ask label { grid-column: 1 / -1; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
@@ -158,6 +167,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     </label>
     <button id="packBtn" onclick="uploadArchive()" disabled>Pack archive</button>
     <div class="note" id="uploadNote">Packed on this machine, nothing sent. Adding files later keeps the ones already uploaded.</div>
+    <div class="docs" id="docList"></div>
   </section>
 
   <section class="ask">
@@ -187,6 +197,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 <script>
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => (n ?? 0).toLocaleString();
+  const docs = (n) => `${fmt(n)} document${n === 1 ? '' : 's'}`;
 
   function cell(label, tokens) {
     return `<div class="cell"><div class="k">${label}</div><div class="v">${fmt(tokens)} <small>tok</small></div></div>`;
@@ -201,7 +212,7 @@ DASHBOARD_HTML = r"""<!doctype html>
         cell('Itemized bills', s.itemized_bills_tokens) +
         cell('Clinical notes', s.clinical_notes_tokens);
       const total = (s.plan_rules_tokens || 0) + (s.eob_tokens || 0) + (s.itemized_bills_tokens || 0) + (s.clinical_notes_tokens || 0);
-      $('total').textContent = `Packed ${fmt(total)} tokens · ${fmt(s.documents || 0)} documents`;
+      $('total').textContent = `Packed ${fmt(total)} tokens · ${docs(s.documents || 0)}`;
     } catch (e) {
       $('total').innerHTML = `<span class="err">Could not read the bundle stats: ${e}</span>`;
     }
@@ -282,18 +293,74 @@ DASHBOARD_HTML = r"""<!doctype html>
       const res = await resp.json();
       if (!resp.ok) throw new Error(res.error || res.detail || `HTTP ${resp.status}`);
       const skipped = (res.skipped || []).length;
-      $('uploadNote').innerHTML = `<span class="ok">Packed ${fmt(res.documents)} documents · ${fmt(res.total_tokens)} tokens${skipped ? ` · ${skipped} skipped` : ''}.</span>`;
+      $('uploadNote').innerHTML = `<span class="ok">Packed ${docs(res.documents)} · ${fmt(res.total_tokens)} tokens${skipped ? ` · ${skipped} skipped` : ''}.</span>`;
       $('files').value = '';
       chosen = [];
       renderFiles();
       await loadStats();
+      await loadDocuments();
     } catch (e) {
       $('uploadNote').innerHTML = `<span class="err">Upload failed: ${e.message}</span>`;
       btn.disabled = false;
     }
   }
 
+  async function loadDocuments() {
+    try {
+      const d = await (await fetch('/api/documents')).json();
+      const list = $('docList');
+      list.textContent = '';
+      (d.documents || []).forEach((n) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.append(n);
+        const x = document.createElement('button');
+        x.textContent = '×';
+        x.title = `Remove ${n}`;
+        x.onclick = () => removeDocument(n);
+        chip.append(x);
+        list.append(chip);
+      });
+      if ((d.documents || []).length) {
+        const reset = document.createElement('button');
+        reset.className = 'reset';
+        reset.textContent = 'Start over';
+        reset.onclick = resetArchive;
+        list.append(reset);
+      }
+    } catch (e) {
+      // The list is a convenience; a failure here must not break the audit.
+    }
+  }
+
+  async function removeDocument(name) {
+    const resp = await fetch('/api/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const res = await resp.json();
+    if (!resp.ok) {
+      $('uploadNote').innerHTML = `<span class="err">${res.error || res.detail || resp.status}</span>`;
+      return;
+    }
+    $('uploadNote').innerHTML = `<span class="ok">Packed ${docs(res.documents)} · ${fmt(res.total_tokens)} tokens.</span>`;
+    await loadStats();
+    await loadDocuments();
+  }
+
+  async function resetArchive() {
+    const resp = await fetch('/api/reset', { method: 'POST' });
+    if (!resp.ok) {
+      $('uploadNote').innerHTML = `<span class="err">Could not clear the archive.</span>`;
+      return;
+    }
+    $('uploadNote').textContent = 'Archive cleared. The next upload starts fresh; the current bundle is unchanged.';
+    await loadDocuments();
+  }
+
   loadStats();
+  loadDocuments();
 </script>
 </body>
 </html>
