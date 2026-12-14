@@ -2,7 +2,9 @@
 
 Zero-RAG medical and insurance EOB auditor for SubQ Savant 1.4. Built for SubQ ContextMax (`#BuiltWithSavant`).
 
-Demo: [`docs/media/demo.mp4`](docs/media/demo.mp4) (terminal recording of `claimhawk demo` and a live `claimhawk bench`).
+![Terminal demo: claimhawk demo, then a live benchmark](docs/media/demo.gif)
+
+[`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
 ## What it does
 
