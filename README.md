@@ -2,6 +2,8 @@
 
 Zero-RAG medical and insurance EOB auditor for SubQ Savant 1.4. Built for SubQ ContextMax (`#BuiltWithSavant`).
 
+Demo: [`docs/media/demo.mp4`](docs/media/demo.mp4) (terminal recording of `claimhawk demo` and a live `claimhawk bench`).
+
 ## What it does
 
 A family's plan documents, EOBs, itemized bills and visit notes are packed into one page-anchored bundle (`.hawk`), and Savant audits the whole thing in a single prompt. A denial code on a 2026 EOB (`CO-50`, `PR-96`) only proves a wrongful denial when read against a coverage rider buried in the plan document, so chunked retrieval tends to miss the pair.
