@@ -17,6 +17,12 @@ LAYER_KEYWORDS: list[tuple[str, frozenset[str]]] = [
 ]
 SUFFIXES = {".pdf", ".txt", ".md"}
 
+# subq-savant-1.4 takes 3.6M tokens of context. SubQ's tokenizer is unpublished and counted
+# 0.6% above o200k_base on a 4M-token bundle, and the system prompt and question ride on top,
+# so the default budget leaves 5% headroom.
+CONTEXT_TOKENS = 3_600_000
+DEFAULT_MAX_TOKENS = int(CONTEXT_TOKENS * 0.95)
+
 
 class PackError(RuntimeError):
     """The archive cannot produce a usable bundle."""
@@ -74,7 +80,7 @@ def _encoder():
 def estimate_tokens(text: str) -> int:
     """Count tokens with tiktoken's o200k_base.
 
-    SubQ's tokenizer is unpublished. On a 2.8M-token synthetic archive SubQ reported
+    SubQ's tokenizer is unpublished. On a synthetic archive the old estimate called 2.8M tokens, SubQ reported
     4,074,093 prompt tokens where this counts 4,048,505 for the bundle alone (0.6% under,
     before the system prompt and question). Four characters per token was 44% under there,
     which would have let a "3.6M token" bundle exceed the model's context.
@@ -115,7 +121,13 @@ def classify_layer(path: Path, root: Path | None = None) -> str:
     return "clinical_notes"
 
 
-def build_hawk_bundle(archive_dir: Path, max_tokens: int = 3_600_000) -> HawkBundle:
+def build_hawk_bundle(archive_dir: Path, max_tokens: int = DEFAULT_MAX_TOKENS) -> HawkBundle:
+    """Pack every readable file under archive_dir, in path order, into one bundle.
+
+    A file that would take the running total past max_tokens is skipped and listed in
+    stats.skipped; later, smaller files can still fit. A bundle whose final count still
+    exceeds max_tokens is refused rather than sent.
+    """
     if not archive_dir.is_dir():
         raise PackError(f"archive directory not found: {archive_dir}")
     layers: dict[str, list[str]] = {
@@ -179,13 +191,16 @@ def build_hawk_bundle(archive_dir: Path, max_tokens: int = 3_600_000) -> HawkBun
         ]
     )
 
+    total = estimate_tokens(payload)
+    if total > max_tokens:
+        raise PackError(f"bundle is {total:,} tokens, over the {max_tokens:,} token budget")
     sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     stats = LayerStats(
         plan_rules_tokens=used["plan_rules"],
         eob_tokens=used["eobs"],
         itemized_bills_tokens=used["itemized_bills"],
         clinical_notes_tokens=used["clinical_notes"],
-        total_tokens=estimate_tokens(payload),
+        total_tokens=total,
         prefix_sha256=sha,
         documents=documents,
         skipped=skipped,
