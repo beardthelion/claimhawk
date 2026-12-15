@@ -33,7 +33,7 @@ The model also worked through the filler. It reported that 2019 to 2025 held not
 Worth knowing:
 
 - SubQ counted 1.5% more than the local bundle count, system prompt and question included. The packer's default budget (3,420,000, 95% of 3.6M) leaves room for that.
-- The call was not cached, so the cost above is the full price. One call, so caching at this size was not tested.
+- The call was not cached, so the cost above is the full price. The same command run again about 20 minutes later, for the README recording, was cached: 3,387,008 of 3,387,037 prompt tokens, 13,535 output, 117.4 s to first token, 140.1 s total, about $0.04, and again found all four errors with 10 of 10 citations.
 - The API allows 5,000,000 input tokens per minute, so a second large pass right after the first can be rate-limited.
 
 ## Earlier run (2026-12-13, not reproducible)

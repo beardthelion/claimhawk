@@ -4,6 +4,10 @@ Zero-RAG medical and insurance EOB auditor for SubQ Savant 1.4. Built for SubQ C
 
 ## 3.3M tokens, one prompt, four errors found
 
+![Terminal recording: claimhawk demo --scale 3.3M, then a live Savant audit of the whole bundle](docs/media/scale.gif)
+
+A real session, recorded 2026-12-15 with [asciinema](https://asciinema.org) and rendered with agg ([`scale.mp4`](docs/media/scale.mp4) is the same recording). Pauses are cut to 2 s: generating and packing the archive took about 27 s and the Savant call 140 s, as its telemetry line shows. That call hit SubQ's prompt cache: 3,387,008 of 3,387,037 prompt tokens cached, 117.4 s to first token, about $0.04.
+
 ```bash
 claimhawk demo --scale 3.3M --out-dir archive --bundle-out scale.hawk   # seeded, about 20 s, no API key
 claimhawk bench --bundle scale.hawk --live                              # baseline, then one scored Savant audit
@@ -20,12 +24,13 @@ Measured 2026-12-14 (seed 2026, 8-vCPU Linux box, `subq-savant-1.4`):
 | TF-IDF baseline | 2 of 10 evidence passages with a question written per error, 0 of 4 errors fully evidenced. 0 of 10 with the dashboard question. Same result at top 20 chunks as at top 4 |
 | Savant, one audit call | 4 of 4 planted errors, the $2,840 total, all 10 required pages cited, no citation to a page that does not exist |
 | Prompt | 3,387,037 tokens as counted by SubQ, 0 cached, 17,183 output tokens, 215.5 s to first token, 238.6 s total, about $0.35 at list price |
+| Same bundle, same question, about 20 minutes later (the recording) | 3,387,008 of 3,387,037 prompt tokens cached, 13,535 output tokens, 117.4 s to first token, 140.1 s total, about $0.04. Again 4 of 4 errors, $2,840, 10 of 10 citations |
 
 Savant also reported that 2019 to 2025 held nothing recoverable, citing the filler's single 0450 fees, $0.00 member share on its denials and the "no balance bill" notes, and flagged one 2026 deductible question it could not settle from the documents, kept out of its total. Run output: `docs/DEMO.md`.
 
 The 11k-token demo below is where retrieval does fine. The scale archive is where it stops working.
 
-![Terminal demo: claimhawk demo, then a live benchmark](docs/media/demo.gif)
+![Terminal demo of the 11k-token archive: claimhawk demo, then a live benchmark](docs/media/demo.gif)
 
 [`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
@@ -77,5 +82,5 @@ The small demo bundle is about 44 KB, so four chunks already cover a large share
 
 ## Not yet shown
 
-- **Cached cost at multi-million tokens.** Pricing is $0.10 per 1M input tokens and $0.01 per 1M cached. The 3.39M-token scale audit was one uncached call (about $0.35). ClaimHawk has not repeated a question at that size, so a cached cost near $0.034 per query is arithmetic, not a measurement. For reference, the sibling Omniscience project recorded a repeated question at 3.59M tokens coming back 100% cached (Omniscience's measurement, not ClaimHawk's).
-- **How long a cached prefix stays warm.** Not measured.
+- **A different question on a cached prefix at scale.** Pricing is $0.10 per 1M input tokens and $0.01 per 1M cached. Repeating the same 3.39M-token audit about 20 minutes later was 100% cached and cost about $0.04 instead of $0.35. Whether a different question after the same bundle also hits the cache at this size has not been measured; on the small demo, the appeal pass did not.
+- **How long a cached prefix stays warm.** At least about 20 minutes in one observation. Longer gaps not measured.
