@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 import httpx
 import typer
@@ -15,11 +16,14 @@ from pydantic import BaseModel
 
 from claimhawk.dashboard import DASHBOARD_HTML
 from claimhawk.demo_generator import generate_synthetic_archive
-from claimhawk.packer import SUFFIXES, HawkBundle, PackError, build_hawk_bundle
+from claimhawk.haystack import DEFAULT_SEED, generate_haystack, parse_scale
+from claimhawk.packer import DEFAULT_MAX_TOKENS, SUFFIXES, HawkBundle, PackError, build_hawk_bundle
 from claimhawk.prompts import AUDIT_PROMPT, DASHBOARD_QUESTION, appeal_prompt
 from claimhawk.rag_baseline import ChunkedRagBaseline
 from claimhawk.subq_client import SubqError, SubqTelemetry, query_savant
-from claimhawk.truth import PLANTED, TOTAL, rag_recall, score_answer
+from claimhawk.truth import AVS, BILL, EOB, PLANTED, SPD, TOTAL, rag_recall, score_answer
+
+CORE_DOCS = (SPD, EOB, BILL, AVS)
 
 app = typer.Typer(
     name="claimhawk",
@@ -42,10 +46,18 @@ def _load(bundle: Path) -> HawkBundle:
 @app.command()
 def pack(
     archive_dir: Path = typer.Argument(..., help="Directory of SPD, EOB, itemized bill, and AVS PDFs"),
-    max_tokens: int = typer.Option(3_600_000, help="Maximum context tokens to pack (counted with o200k_base)"),
+    max_tokens: int = typer.Option(
+        DEFAULT_MAX_TOKENS,
+        help="Token budget, counted with o200k_base. The default is 95% of Savant's 3.6M context, leaving room "
+        "for the prompt and tokenizer drift. Files that would exceed it are skipped and listed.",
+    ),
     out: Path = typer.Option(Path("bundle.hawk"), help="Output .hawk bundle path"),
 ) -> None:
     """Pack multi-year insurance SPDs, EOBs, itemized bills, and clinical notes into a .hawk bundle."""
+    _pack(archive_dir, max_tokens, out)
+
+
+def _pack(archive_dir: Path, max_tokens: int, out: Path) -> HawkBundle:
     typer.echo(f"Packing multi-year medical & insurance PDFs from {archive_dir}...")
     try:
         bundle = build_hawk_bundle(archive_dir, max_tokens=max_tokens)
@@ -65,17 +77,41 @@ def pack(
         typer.echo(f"warning: {line}", err=True)
     for line in st.skipped:
         typer.echo(f"skipped: {line}", err=True)
+    return bundle
 
 
 @app.command()
 def demo(
     out_dir: Path = typer.Option(Path("demo_archive"), help="Folder for generated synthetic PDFs"),
     bundle_out: Path = typer.Option(Path("bundle.hawk"), help="Output .hawk bundle path"),
+    scale: str | None = typer.Option(
+        None,
+        help="Grow the archive to about this many tokens (e.g. 3.3M, 500k) with seeded years of filler "
+        "around the same four planted errors",
+    ),
+    seed: int = typer.Option(DEFAULT_SEED, help="Filler seed for --scale; the same seed and size give the same archive"),
 ) -> None:
     """Generate the zero-PHI synthetic household archive (four planted errors, $2,840) and pack it."""
-    generate_synthetic_archive(out_dir)
-    typer.echo(f"Generated 4 multi-page PDFs in {out_dir}/")
-    pack(archive_dir=out_dir, max_tokens=3_600_000, out=bundle_out)
+    if scale is None:
+        generate_synthetic_archive(out_dir)
+        typer.echo(f"Generated 4 multi-page PDFs in {out_dir}/")
+        _pack(out_dir, DEFAULT_MAX_TOKENS, bundle_out)
+        return
+    try:
+        target = parse_scale(scale)
+        if target > DEFAULT_MAX_TOKENS:
+            raise ValueError(f"--scale {target:,} is over the {DEFAULT_MAX_TOKENS:,} token budget")
+        made = generate_haystack(out_dir, target, seed=seed)
+    except ValueError as exc:
+        raise _fail(exc) from None
+    typer.echo(
+        f"Generated the 4 demo PDFs plus {len(made['files'])} filler PDFs ({made['filler_pages']:,} pages, "
+        f"seed {seed}) in {out_dir}/"
+    )
+    bundle = _pack(out_dir, DEFAULT_MAX_TOKENS, bundle_out)
+    missing = [e for e in CORE_DOCS if f"<document name={quoteattr(e)}" not in bundle.payload]
+    if missing:
+        raise _fail(RuntimeError(f"planted documents did not fit the budget: {', '.join(missing)}")) from None
 
 
 @app.command()
