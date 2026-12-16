@@ -28,6 +28,8 @@ Measured 2026-12-14 (seed 2026, 8-vCPU Linux box, `subq-savant-1.4`):
 
 Savant also reported that 2019 to 2025 held nothing recoverable, citing the filler's single 0450 fees, $0.00 member share on its denials and the "no balance bill" notes, and flagged one 2026 deductible question it could not settle from the documents, kept out of its total. Run output: `docs/DEMO.md`.
 
+**Repeat runs (2026-12-15, same bundle, same question).** Of four fully logged repeats, three found 4 of 4 errors and stated the $2,840 total; one found 1 of 4 and answered in 557 output tokens (18.7 s, 100% cached). In the first run, which was uncached ($0.3414, 141 s to first token) and only partly logged, a citation pointed at a page that does not exist (`EOO_Ledger_2026.pdf:p4`). So 4 of 4 is typical on this archive but not dependable, and a citation can be wrong even when the findings are right. Cached repeats cost $0.034 to $0.043.
+
 The 11k-token demo below is where retrieval does fine. The scale archive is where it stops working.
 
 ![Terminal demo of the 11k-token archive: claimhawk demo, then a live benchmark](docs/media/demo.gif)
