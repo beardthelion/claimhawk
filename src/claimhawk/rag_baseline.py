@@ -3,10 +3,34 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from typing import Protocol
+
+
+class Retriever(Protocol):
+    """What scoring needs from a retrieval baseline: ranked chunks for a question."""
+
+    def search_chunks(self, query: str, k: int = 4) -> list[tuple[int, float, str]]: ...
 
 
 def _tokenize(text: str) -> list[str]:
     return [t.lower() for t in re.findall(r"[A-Za-z0-9_-]{3,}", text)]
+
+
+def chunk_text(payload: str, chunk_chars: int = 2048) -> list[str]:
+    """Split the bundle into ~512-token chunks on line boundaries, keeping every line whole."""
+    texts: list[str] = []
+    buf: list[str] = []
+    size = 0
+    for line in payload.splitlines():
+        buf.append(line)
+        size += len(line) + 1
+        if size >= chunk_chars:
+            texts.append("\n".join(buf))
+            buf = []
+            size = 0
+    if buf:
+        texts.append("\n".join(buf))
+    return texts
 
 
 class ChunkedRagBaseline:
@@ -18,18 +42,7 @@ class ChunkedRagBaseline:
     """
 
     def __init__(self, payload: str, chunk_chars: int = 2048) -> None:
-        texts: list[str] = []
-        buf: list[str] = []
-        size = 0
-        for line in payload.splitlines():
-            buf.append(line)
-            size += len(line) + 1
-            if size >= chunk_chars:
-                texts.append("\n".join(buf))
-                buf = []
-                size = 0
-        if buf:
-            texts.append("\n".join(buf))
+        texts = chunk_text(payload, chunk_chars)
 
         counts = [Counter(_tokenize(t)) for t in texts]
         df: Counter[str] = Counter()

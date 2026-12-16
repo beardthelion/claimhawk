@@ -151,16 +151,28 @@ def bench(
     bundle: Path = typer.Option(Path("bundle.hawk"), help="Path to the demo .hawk bundle"),
     live: bool = typer.Option(False, help="Also run one Savant audit call (costs money) and score it"),
     k: int = typer.Option(4, help="Chunks the RAG baseline retrieves"),
+    retriever: str = typer.Option("tfidf", help="Retrieval baseline to score: tfidf, or embed (needs the [embed] extra)"),
     out: Path | None = typer.Option(None, help="Write the full result as JSON"),
 ) -> None:
     """Score the RAG baseline (and optionally Savant) against the four planted errors in the demo archive."""
     loaded = _load(bundle)
     if "SPD_2026_Family_Gold.pdf" not in loaded.payload:
         raise _fail(RuntimeError("bench needs the bundle made by 'claimhawk demo'")) from None
-    result: dict = {"rag": rag_recall(ChunkedRagBaseline(loaded.payload), DASHBOARD_QUESTION, k=k)}
+    if retriever not in ("tfidf", "embed"):
+        raise _fail(ValueError(f"unknown retriever {retriever!r}: use tfidf or embed")) from None
+    if retriever == "embed":
+        from claimhawk.embed_baseline import EmbeddingRagBaseline
+
+        try:
+            rag = EmbeddingRagBaseline(loaded.payload)
+        except ImportError as exc:
+            raise _fail(exc) from None
+    else:
+        rag = ChunkedRagBaseline(loaded.payload)
+    result: dict = {"retriever": retriever, "rag": rag_recall(rag, DASHBOARD_QUESTION, k=k)}
     r = result["rag"]
     typer.echo(
-        f"RAG top-{k}: evidence retrieved {r['targeted_evidence']} with a question per error "
+        f"RAG top-{k} ({retriever}): evidence retrieved {r['targeted_evidence']} with a question per error "
         f"({r['targeted_complete']}/{len(PLANTED)} errors fully evidenced), "
         f"{r['generic_evidence']} with the dashboard question ({r['generic_complete']}/{len(PLANTED)})."
     )

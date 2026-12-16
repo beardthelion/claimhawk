@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-from claimhawk.rag_baseline import ChunkedRagBaseline
+from claimhawk.rag_baseline import Retriever
 
 
 @dataclass(frozen=True)
@@ -123,7 +123,7 @@ def score_answer(answer: str, payload: str) -> dict:
     }
 
 
-def rag_recall(rag: ChunkedRagBaseline, generic_question: str, k: int = 4) -> dict:
+def rag_recall(rag: Retriever, generic_question: str, k: int = 4) -> dict:
     """Which evidence strings land in the top-k chunks, for the dashboard question and per-error questions."""
 
     def hits(question: str, needles: Iterable[str]) -> list[bool]:

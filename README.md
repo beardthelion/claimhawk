@@ -22,6 +22,7 @@ Measured 2026-12-14 (seed 2026, 8-vCPU Linux box, `subq-savant-1.4`):
 | Archive | 40 PDFs, 3,545 pages (102 demo pages, 3,443 filler), 3,337,217 tokens (o200k_base), generated and packed in 21 s |
 | Distance | Each error's evidence is spread across the bundle: the 2026 SPD rules sit near token 670k, the 2026 EOBs near 1.87M, the duplicate-fee bill near 2.01M and the audiology referral note near 2.68M |
 | TF-IDF baseline | 2 of 10 evidence passages with a question written per error, 0 of 4 errors fully evidenced. 0 of 10 with the dashboard question. Same result at top 20 chunks as at top 4 |
+| Embedding baseline (bge-small-en-v1.5 ONNX, CPU) | 2 of 10 evidence passages with a question per error, 0 of 4 errors fully evidenced. 0 of 10 with the dashboard question. Same at top 4 and top 20. Embedding the archive took about 21 minutes |
 | Savant, one audit call | 4 of 4 planted errors, the $2,840 total, all 10 required pages cited, no citation to a page that does not exist |
 | Prompt | 3,387,037 tokens as counted by SubQ, 0 cached, 17,183 output tokens, 215.5 s to first token, 238.6 s total, about $0.35 at list price |
 | Same bundle, same question, about 20 minutes later (the recording) | 3,387,008 of 3,387,037 prompt tokens cached, 13,535 output tokens, 117.4 s to first token, 140.1 s total, about $0.04. Again 4 of 4 errors, $2,840, 10 of 10 citations |
@@ -59,6 +60,7 @@ claimhawk demo                     # synthetic PDFs plus bundle.hawk
 claimhawk demo --scale 3.3M --out-dir archive --bundle-out scale.hawk   # the same errors in a 3.3M-token archive
 claimhawk audit --bundle bundle.hawk   # findings, then appeal letters built from them
 claimhawk bench --live             # score a live audit against the planted errors
+claimhawk bench --retriever embed   # optional dense baseline: pip install -e ".[embed]"
 claimhawk ui --bundle bundle.hawk  # local dashboard on http://127.0.0.1:9999
 pytest
 ```

@@ -26,6 +26,7 @@ build-backend = "setuptools.build_meta"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+embed = ["fastembed>=0.10.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
