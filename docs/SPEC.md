@@ -11,7 +11,7 @@ When an insurer denies a claim, miscounts an out-of-pocket accumulator, or doubl
 - Policy rules and claim line items share little vocabulary. A denial code (`CO-50`) overlaps little with an exception clause deep in an SPD.
 - Cross-referencing needs global state. Duplicate facility fees across dates of service or a deductible reset need every EOB, bill and plan rule in view at once.
 
-ClaimHawk packs page-anchored documents into one `.hawk` bundle (capped at 3,600,000 estimated tokens) and streams audit queries to `subq-savant-1.4`. At list price, cached input is $0.01 per 1M tokens and uncached is $0.10 per 1M. Whether a multi-million token prefix stays cached has not been shown (see README, "Not yet shown").
+ClaimHawk packs page-anchored documents into one `.hawk` bundle (capped at 3,600,000 estimated tokens) and streams audit queries to `subq-savant-1.4`. At list price, cached input is $0.01 per 1M tokens and uncached is $0.10 per 1M. Repeating the same 3.39M-token audit about 20 minutes later was fully cached (see README); whether a different question on a cached prefix hits at that size has not been measured.
 
 ## 2. Bundle layout
 

@@ -34,7 +34,7 @@ The 11k-token demo below is where retrieval does fine. The scale archive is wher
 
 [`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
-`claimhawk ui` opens the dashboard below on 127.0.0.1:9999 (`ui.mp4` shows it in motion).
+`claimhawk ui` opens the dashboard below on 127.0.0.1:9999 ([`ui.mp4`](docs/media/ui.mp4) shows it in motion).
 
 ![ClaimHawk dashboard: bundle ledger, question, and the baseline beside Savant](docs/media/ui.png)
 
@@ -49,7 +49,7 @@ A family's plan documents, EOBs, itemized bills and visit notes are packed into 
 ## Quickstart
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
+python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 export SUBQ_API_KEY="your_subq_key"
 
@@ -84,3 +84,7 @@ The small demo bundle is about 44 KB, so four chunks already cover a large share
 
 - **A different question on a cached prefix at scale.** Pricing is $0.10 per 1M input tokens and $0.01 per 1M cached. Repeating the same 3.39M-token audit about 20 minutes later was 100% cached and cost about $0.04 instead of $0.35. Whether a different question after the same bundle also hits the cache at this size has not been measured; on the small demo, the appeal pass did not.
 - **How long a cached prefix stays warm.** At least about 20 minutes in one observation. Longer gaps not measured.
+
+## License
+
+MIT
